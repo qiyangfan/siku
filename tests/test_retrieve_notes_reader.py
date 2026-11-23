@@ -213,3 +213,19 @@ class TestScan:
         assert meta.source_id == "a" * 12
         assert meta.source_hash == "b" * 64
         assert meta.note_path == "notes/a.md"
+
+
+class TestIndexText:
+    def test_chunks_carry_title_source_and_anchor_in_index_text(self, tmp_path: Path) -> None:
+        note = tmp_path / VAULT / "notes" / "report--aaaaaaaaaaaa.md"
+        write_note(note, title="季度报告", source_name="report.pdf")
+        _, chunks = read_note(note, tmp_path / VAULT)
+        assert chunks[0].text == "第一页内容"
+        assert chunks[0].index_text == "季度报告\nreport.pdf\npage:1\n第一页内容"
+
+    def test_content_placeholder_anchor_not_in_index_text(self, tmp_path: Path) -> None:
+        note = tmp_path / VAULT / "notes" / "plain.md"
+        write_note(note, title="裸标题", source_name="plain.md", body="这是正文段落。\n")
+        _, chunks = read_note(note, tmp_path / VAULT)
+        assert chunks[0].citation.anchor == "content"
+        assert chunks[0].index_text == "裸标题\nplain.md\n这是正文段落。"

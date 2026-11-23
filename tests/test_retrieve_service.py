@@ -7,6 +7,7 @@ from tests.fakes import FakeEmbeddingProvider, FakeRerankerProvider
 
 from siku.retrieve.errors import (
     IndexCorruptError,
+    IndexTextVersionMismatchError,
     InvalidQueryError,
     ModelConfigMismatchError,
     ProviderError,
@@ -212,6 +213,15 @@ class TestSearchErrors:
         service = make_service(data_dir)
         with pytest.raises(ModelConfigMismatchError):
             service.search("检索")
+
+    def test_index_text_version_drift_rejects_query(self, corpus: tuple[Path, Path]) -> None:
+        # 索引文本口径与当前实现不一致时，查询必须拒绝并提示全量重建
+        _, data_dir = corpus
+        index = SqliteIndex.open(database_path(data_dir))
+        index.set_meta("index_text_version", "legacy-v0")
+        index.checkpoint_and_close()
+        with pytest.raises(IndexTextVersionMismatchError, match="--rebuild"):
+            make_service(data_dir).search("检索")
 
     def test_missing_vector_commit_marker_is_corrupt(self, corpus: tuple[Path, Path]) -> None:
         _, data_dir = corpus

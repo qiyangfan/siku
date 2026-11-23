@@ -299,6 +299,7 @@ class TestChannelIdentity:
             top_k=10,
             candidate_k=50,
             rrf_k=60,
+            index_text_version="doc-context-v1",
             provider_kind="rerank-none",
             embedding_base_url_host="127.0.0.1",
             reranker_base_url_host=None,
@@ -306,6 +307,7 @@ class TestChannelIdentity:
         assert config["provider_kind"] == "rerank-none"
         assert config["embedding_base_url_host"] == "127.0.0.1"
         assert config["reranker_model_id"] is None
+        assert config["index_text_version"] == "doc-context-v1"
 
     def test_same_channel_identity_passes(self) -> None:
         from siku.retrieve.evaluation import build_config, check_channel_identity
@@ -320,6 +322,7 @@ class TestChannelIdentity:
             10,
             50,
             60,
+            index_text_version="doc-context-v1",
             provider_kind="rerank-none",
             embedding_base_url_host="127.0.0.1",
             reranker_base_url_host=None,
@@ -339,6 +342,7 @@ class TestChannelIdentity:
             10,
             50,
             60,
+            index_text_version="doc-context-v1",
             provider_kind="api",
             embedding_base_url_host="api.siliconflow.cn",
             reranker_base_url_host="api.siliconflow.cn",
@@ -353,11 +357,48 @@ class TestChannelIdentity:
             10,
             50,
             60,
+            index_text_version="doc-context-v1",
             provider_kind="rerank-none",
             embedding_base_url_host="127.0.0.1",
             reranker_base_url_host=None,
         )
         with pytest.raises(EvaluationError, match="different model channel"):
+            check_channel_identity(self._baseline(baseline_config), current_config)
+
+    def test_index_text_version_mismatch_rejected(self) -> None:
+        from siku.retrieve.evaluation import build_config, check_channel_identity
+
+        baseline_config = build_config(
+            "bge-m3",
+            None,
+            1024,
+            None,
+            None,
+            "v1",
+            10,
+            50,
+            60,
+            index_text_version="doc-context-v1",
+            provider_kind="rerank-none",
+            embedding_base_url_host="127.0.0.1",
+            reranker_base_url_host=None,
+        )
+        current_config = build_config(
+            "bge-m3",
+            None,
+            1024,
+            None,
+            None,
+            "v1",
+            10,
+            50,
+            60,
+            index_text_version="doc-context-v2",
+            provider_kind="rerank-none",
+            embedding_base_url_host="127.0.0.1",
+            reranker_base_url_host=None,
+        )
+        with pytest.raises(EvaluationError, match="index_text_version"):
             check_channel_identity(self._baseline(baseline_config), current_config)
 
     def test_legacy_baseline_without_channel_fields_skips_check(self) -> None:
@@ -368,3 +409,29 @@ class TestChannelIdentity:
             self._baseline({"embedding_model_id": "legacy", "top_k": 10}),
             {"embedding_model_id": "anything"},
         )
+
+
+class TestBenchmarkFixtures:
+    """入库 golden set 的判别结构校验：v0 原题不动，v1 只在末尾追加判别题。"""
+
+    @property
+    def benchmarks_dir(self) -> Path:
+        return Path(__file__).resolve().parents[1] / "benchmarks"
+
+    def test_v1_contains_all_v0_cases_verbatim(self) -> None:
+        v0_cases = load_golden_set(self.benchmarks_dir / "golden-set-v0.jsonl")
+        v1_cases = load_golden_set(self.benchmarks_dir / "golden-set-v1.jsonl")
+        v1_by_id = {case.id: case for case in v1_cases}
+        assert len(v1_cases) > len(v0_cases)
+        for case in v0_cases:
+            assert v1_by_id.get(case.id) == case
+
+    def test_discriminative_cases_declare_dimension_and_expectation(self) -> None:
+        v1_cases = load_golden_set(self.benchmarks_dir / "golden-set-v1.jsonl")
+        discriminative = [case for case in v1_cases if case.id.startswith("doc-context-")]
+        assert len(discriminative) == 5
+        for case in discriminative:
+            assert "判别" in case.note
+            assert case.expected
+        anchors = {case.expected[0].anchor for case in discriminative}
+        assert {"sheet:H4", "Q-31b"} <= anchors

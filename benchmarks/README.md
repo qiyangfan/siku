@@ -8,10 +8,13 @@ change（切块/embedding/召回/重排/参数）必须重跑评测并通过基�
 
 ```text
 benchmarks/
-  corpus/                  # 基准语料（入库）：PDF/DOCX/PPTX/XLSX 各一 + 生成脚本
-  golden-set-v0.jsonl      # golden set v0（入库）：27 条问题-期望来源标注对
+  corpus/                  # 基准语料（入库）：PDF/DOCX/PPTX/XLSX + 判别语料 + 生成脚本
+  golden-set-v0.jsonl      # golden set v0（入库）：27 条历史题，保留作历史证据
+  golden-set-v1.jsonl      # golden set v1（入库）：v0 27 条 + 5 条索引文本判别题
   retrieval-baseline-v0.json  # 历史记录（进程内 bge 时代的 v0 基线，不再参与比较）
   baselines/{channel}.json    # 通道基线（入库）：如 local-bge-m3.json
+  baselines/dashscope-text-embedding-v3-golden-set-v1.json
+                           # 当前 dashscope 通道的 v1 基线（索引文本 doc-context-v1）
   vault/                   # 派生：语料投影（gitignore）
   data/                    # 派生：检索索引（gitignore）
 ```
@@ -21,24 +24,32 @@ benchmarks/
 ```bash
 uv sync                                   # 核心依赖即可；模型经端点供给（ADR-0009）
 uv run siku ingest benchmarks/corpus --vault benchmarks/vault
-# 首次生成某通道基线（文件已存在时换新通道/版本号，绝不覆盖旧基线）：
+# 索引文本口径升级后必须显式全量重建一次（旧索引会拒绝查询与增量同步）：
+uv run siku index --vault benchmarks/vault --data-dir benchmarks/data --rebuild \
+  --embedding-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --embedding-model text-embedding-v3 --embedding-api-key-env DASHSCOPE_API_KEY
+# 回归门禁（v1 fixture 配 v1 基线；默认按通道名推导路径，可用 --baseline 覆盖）：
 uv run siku evaluate-retrieval \
-  --golden-set benchmarks/golden-set-v0.jsonl \
+  --golden-set benchmarks/golden-set-v1.jsonl \
   --data-dir benchmarks/data \
-  --embedding-base-url http://127.0.0.1:11434/v1 --embedding-model bge-m3 \
-  --channel local-bge-m3 \
-  --save-baseline benchmarks/baselines/local-bge-m3.json
-# 回归门禁（默认对比 benchmarks/baselines/{通道}.json，可用 --baseline 覆盖）：
+  --embedding-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --embedding-model text-embedding-v3 --embedding-api-key-env DASHSCOPE_API_KEY \
+  --baseline benchmarks/baselines/dashscope-text-embedding-v3-golden-set-v1.json
+# 首次生成某通道基线（文件已存在时换新版本号，绝不覆盖旧基线）：
 uv run siku evaluate-retrieval \
-  --golden-set benchmarks/golden-set-v0.jsonl \
+  --golden-set benchmarks/golden-set-v1.jsonl \
   --data-dir benchmarks/data \
-  --embedding-base-url http://127.0.0.1:11434/v1 --embedding-model bge-m3 \
-  --channel local-bge-m3
+  --embedding-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+  --embedding-model text-embedding-v3 --embedding-api-key-env DASHSCOPE_API_KEY \
+  --channel dashscope-text-embedding-v3-golden-set-v1 \
+  --save-baseline benchmarks/baselines/dashscope-text-embedding-v3-golden-set-v1.json
 ```
 
 `--reranker api --rerank-* ...` 启用重排通道；`--reranker none` 或未配置 rerank
 端点时按 RRF-only 评测（provider_kind 记为 `rerank-none`）。评测报告的 config 段
-记录通道身份（provider_kind、模型、端点主机——不含凭证），跨通道分数不可比。
+记录通道身份与索引文本口径（`index_text_version`；主机名不含凭证），跨通道或跨
+索引文本版本的分数不可比。旧 v0 基线仅与 `golden-set-v0.jsonl` 比较；v1 判别题
+（`doc-context-*`）的标注理由见文件内 `note`。
 rerank=none vs rerank 的增量由双通道基线分数对比呈现。
 
 ## 标注语义
@@ -56,6 +67,8 @@ rerank=none vs rerank 的增量由双通道基线分数对比呈现。
 
 ## 改基线须知
 
-基线快照记录 fixture 的 SHA-256、模型标识/revision、tokenizer 版本、检索参数与
-运行环境。改标注必须连同理由一起提交并生成**新版本文件**（如
-`retrieval-baseline-v1.json`），禁止覆盖旧基线——旧分数是历史证据链。
+基线快照记录 fixture 的 SHA-256、模型标识/revision、tokenizer 版本、索引文本版本
+（`index_text_version`）、检索参数与运行环境。改标注必须连同理由一起提交并生成
+**新版本文件**（如 `retrieval-baseline-v1.json`），禁止覆盖旧基线——旧分数是历史
+证据链。索引文本口径变化后，新旧版本的结果不得直接比较，须按当前口径重建索引并
+生成匹配版本的新基线。

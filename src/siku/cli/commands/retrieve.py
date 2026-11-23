@@ -43,7 +43,7 @@ from siku.retrieve.errors import (
     RetrievalError,
 )
 from siku.retrieve.evaluation import CaseResult, EvaluationReport
-from siku.retrieve.models import SearchOptions, SearchResult
+from siku.retrieve.models import INDEX_TEXT_VERSION, SearchOptions, SearchResult
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
 from siku.retrieve.service import SearchService
 
@@ -259,6 +259,7 @@ def _run_evaluation(
                 reranker_model_id=reranker.model_id if reranker else None,
                 reranker_model_revision=reranker.model_revision if reranker else None,
                 tokenizer_version=TOKENIZER_VERSION,
+                index_text_version=INDEX_TEXT_VERSION,
                 top_k=options.top_k,
                 candidate_k=options.candidate_k,
                 rrf_k=options.rrf_k,

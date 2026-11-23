@@ -1,5 +1,6 @@
 """索引同步编排测试：跳过/替换/清理/重建失败保旧/凭证校验/临时产物清理。"""
 
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -7,11 +8,13 @@ from tests.fakes import FakeEmbeddingProvider
 
 from siku.retrieve.errors import (
     IndexCorruptError,
+    IndexTextVersionMismatchError,
     ModelConfigMismatchError,
     NoteParseError,
     ProviderError,
 )
 from siku.retrieve.indexer import database_path, sync_index, vectors_dir_path
+from siku.retrieve.models import INDEX_TEXT_VERSION
 from siku.retrieve.notes_reader import read_note
 from siku.retrieve.store import SqliteIndex
 from siku.retrieve.tokenizer import tokenize
@@ -25,20 +28,28 @@ def write_projection(
     source_id: str,
     source_hash: str,
     body: str,
+    *,
+    title: str | None = None,
 ) -> Path:
     note = vault / "notes" / name
     note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text(
-        "---\n"
-        f'source_hash: "{source_hash}"\n'
-        f'source_name: "{name}"\n'
-        f'source_id: "{source_id}"\n'
-        'extractor: "FakeExtractor"\n'
-        "---\n"
-        f"# {name}\n\n"
-        f"{body}",
-        encoding="utf-8",
+    lines = ["---"]
+    if title is not None:
+        lines.append(f'title: "{title}"')
+    lines.extend(
+        [
+            f'source_hash: "{source_hash}"',
+            f'source_name: "{name}"',
+            f'source_id: "{source_id}"',
+            'extractor: "FakeExtractor"',
+            "---",
+            "",
+            f"# {title or name}",
+            "",
+            body,
+        ]
     )
+    note.write_text("\n".join(lines), encoding="utf-8")
     return note
 
 
@@ -340,3 +351,92 @@ class TestNotesReaderIntegration:
         document, chunks = read_note(vault / "notes" / "a--aaaaaaaaaaaa.md", vault)
         assert document.source_id == "a" * 12
         assert chunks[0].citation.anchor == "page:1"
+
+
+class TestIndexTextWiring:
+    def test_title_and_anchor_indexed_but_chunk_text_stays_projection(self, tmp_path: Path) -> None:
+        vault = tmp_path / VAULT
+        note = write_projection(
+            vault,
+            "a--aaaaaaaaaaaa.md",
+            "a" * 12,
+            "1" * 64,
+            "## 章节甲\n\n正文不含上下文\n",
+            title="代号文档",
+        )
+        provider = FakeEmbeddingProvider()
+        data_dir = tmp_path / "data"
+        sync_index(vault, data_dir, provider)
+
+        assert bm25_hits(data_dir, "代号文档")
+        assert bm25_hits(data_dir, "章节甲")
+        embedded = provider.calls[0]
+        assert any(
+            "代号文档" in text and "章节甲" in text and "正文不含上下文" in text
+            for text in embedded
+        )
+
+        _, parsed_chunks = read_note(note, vault)
+        index = SqliteIndex.open(database_path(data_dir))
+        try:
+            stored = index.get_chunks([parsed_chunks[0].chunk_id])[parsed_chunks[0].chunk_id]
+        finally:
+            index.close()
+        assert stored.text == "正文不含上下文"
+        assert stored.index_text is None
+
+
+class TestIndexTextVersionGate:
+    def _downgrade(self, data_dir: Path, value: str | None) -> None:
+        connection = sqlite3.connect(database_path(data_dir))
+        try:
+            if value is None:
+                connection.execute("DELETE FROM index_meta WHERE key = 'index_text_version'")
+            else:
+                connection.execute(
+                    "UPDATE index_meta SET value = ? WHERE key = 'index_text_version'",
+                    (value,),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+    def test_sync_writes_current_index_text_version(self, vault: Path, tmp_path: Path) -> None:
+        data_dir = tmp_path / "data"
+        sync_index(vault, data_dir, FakeEmbeddingProvider())
+        index = SqliteIndex.open(database_path(data_dir))
+        try:
+            assert index.get_meta("index_text_version") == INDEX_TEXT_VERSION
+        finally:
+            index.close()
+
+    @pytest.mark.parametrize("stored", [None, "legacy-v0"])
+    def test_incremental_sync_rejects_stale_version(
+        self, vault: Path, tmp_path: Path, stored: str | None
+    ) -> None:
+        data_dir = tmp_path / "data"
+        sync_index(vault, data_dir, FakeEmbeddingProvider())
+        self._downgrade(data_dir, stored)
+        with pytest.raises(IndexTextVersionMismatchError, match="--rebuild"):
+            sync_index(vault, data_dir, FakeEmbeddingProvider())
+        # 拒绝后旧索引仍原样保留
+        index = SqliteIndex.open(database_path(data_dir))
+        try:
+            assert index.get_meta("index_version") == "1"
+        finally:
+            index.close()
+
+    def test_rebuild_writes_current_version_and_queryable(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        data_dir = tmp_path / "data"
+        sync_index(vault, data_dir, FakeEmbeddingProvider())
+        self._downgrade(data_dir, "legacy-v0")
+        report = sync_index(vault, data_dir, FakeEmbeddingProvider(), rebuild=True)
+        assert report.rebuilt is True
+        index = SqliteIndex.open(database_path(data_dir))
+        try:
+            assert index.get_meta("index_text_version") == INDEX_TEXT_VERSION
+        finally:
+            index.close()
+        assert bm25_hits(data_dir, "检索增强")

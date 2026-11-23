@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from siku.retrieve.errors import NoteParseError, NotesDirMissingError
+from siku.retrieve.index_text import build_index_text
 from siku.retrieve.models import ChunkRecord, Citation, DocumentRecord, derive_chunk_id
 
 _REQUIRED_FIELDS = ("source_id", "source_hash", "source_name", "extractor")
@@ -105,15 +106,16 @@ def _split_sections(
     return prelude, sections
 
 
-def read_frontmatter(note_path: Path, vault_root: Path) -> DocumentRecord:
-    """只解析 frontmatter，产出文档级元数据（供增量同步的跳过判定）。"""
+def _read_projection_text(note_path: Path) -> str:
     try:
-        text = note_path.read_text(encoding="utf-8")
+        return note_path.read_text(encoding="utf-8")
     except OSError as exc:
         raise NoteParseError(f"Failed to read projection {note_path.name}: {exc}") from exc
     except UnicodeDecodeError as exc:
         raise NoteParseError(f"Projection {note_path.name} is not valid UTF-8: {exc}") from exc
-    meta = _parse_frontmatter(note_path, text)
+
+
+def _document_from_meta(note_path: Path, meta: dict[str, str], vault_root: Path) -> DocumentRecord:
     return DocumentRecord(
         source_id=meta["source_id"],
         source_hash=meta["source_hash"],
@@ -123,12 +125,21 @@ def read_frontmatter(note_path: Path, vault_root: Path) -> DocumentRecord:
     )
 
 
+def read_frontmatter(note_path: Path, vault_root: Path) -> DocumentRecord:
+    """只解析 frontmatter，产出文档级元数据（供增量同步的跳过判定）。"""
+    text = _read_projection_text(note_path)
+    meta = _parse_frontmatter(note_path, text)
+    return _document_from_meta(note_path, meta, vault_root)
+
+
 def read_note(note_path: Path, vault_root: Path) -> tuple[DocumentRecord, tuple[ChunkRecord, ...]]:
     """解析一个投影为 DocumentRecord 与按阅读顺序排列的 ChunkRecord 序列。"""
-    document = read_frontmatter(note_path, vault_root)
-    text = note_path.read_text(encoding="utf-8")
+    text = _read_projection_text(note_path)
+    meta = _parse_frontmatter(note_path, text)
+    document = _document_from_meta(note_path, meta, vault_root)
+    title = meta.get("title", "")
     match = _FRONTMATTER_RE.match(text)
-    if match is None:  # pragma: no cover - read_frontmatter 已校验过
+    if match is None:  # pragma: no cover - _parse_frontmatter 已校验过
         raise NoteParseError(f"Missing frontmatter block in projection: {note_path.name}")
     body_lines = text[match.end() :].splitlines()
 
@@ -156,6 +167,7 @@ def read_note(note_path: Path, vault_root: Path) -> tuple[DocumentRecord, tuple[
                     ),
                     ordinal=0,
                     text=content,
+                    index_text=build_index_text(title, document.source_name, "content", content),
                 ),
             )
         return document, chunks
@@ -181,6 +193,7 @@ def read_note(note_path: Path, vault_root: Path) -> tuple[DocumentRecord, tuple[
                 ),
                 ordinal=ordinal,
                 text=content,
+                index_text=build_index_text(title, document.source_name, anchor, content),
             )
         )
     return document, tuple(parsed)

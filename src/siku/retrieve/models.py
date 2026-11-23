@@ -8,6 +8,9 @@ from dataclasses import dataclass
 # chunk_id 派生算法版本：字段编码格式变化时递增，避免新旧索引混用
 CHUNK_ID_VERSION = "v2"
 
+# 索引文本构造版本：标题/来源名/锚点的拼接口径变化时递增，旧索引须显式全量重建
+INDEX_TEXT_VERSION = "doc-context-v1"
+
 
 def _encode_field(value: str) -> bytes:
     """UTF-8 字节前加 8 字节长度前缀，字段内容含任何字符都不会跨越边界。"""
@@ -66,6 +69,8 @@ class ChunkRecord:
     citation: Citation
     ordinal: int
     text: str
+    # 仅用于分词与 embedding 的派生输入（文档上下文 + 正文）；数据库回读为 None
+    index_text: str | None = None
 
 
 @dataclass(frozen=True)

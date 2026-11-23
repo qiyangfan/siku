@@ -17,7 +17,11 @@ from siku.retrieve.errors import (
     ModelConfigMismatchError,
     ProviderError,
 )
-from siku.retrieve.indexer import database_path, vectors_dir_path
+from siku.retrieve.indexer import (
+    database_path,
+    ensure_index_text_version,
+    vectors_dir_path,
+)
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.providers import (
     EmbeddingProvider,
@@ -88,6 +92,7 @@ class SearchService:
         """打开索引并完成可用性校验：schema、模型一致性、提交凭证。"""
         index = SqliteIndex.open(database_path(self._data_dir))
         try:
+            ensure_index_text_version(index)
             stored = IndexModelMetadata.from_meta_dict(index.model_metadata())
             if stored is None:
                 raise IndexCorruptError(

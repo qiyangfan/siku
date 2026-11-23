@@ -17,8 +17,9 @@ from siku.retrieve.errors import ModelCredentialError, ProviderError
 
 logger = logging.getLogger(__name__)
 
-# embedding 请求的分批大小。
-EMBED_BATCH_LIMIT = 64
+# embedding 请求的分批大小：取各兼容端点的保守上限（DashScope text-embedding-v3
+# 单请求最多 10 条，超出即 400）。
+EMBED_BATCH_LIMIT = 10
 DEFAULT_TIMEOUT_SECONDS = 30.0
 
 # 维度探针用固定短文本，只验证端点可达。

@@ -48,6 +48,7 @@ from siku.retrieve.errors import (
     GoldenSetError,
     IndexBusyError,
     IndexCorruptError,
+    IndexTextVersionMismatchError,
     IndexUnavailableError,
     InvalidQueryError,
     ModelConfigFileError,
@@ -325,6 +326,17 @@ def _model_config_mismatch(exc: Exception, api_key_env: str, surface: ErrorSurfa
     )
 
 
+def _index_text_version_mismatch(
+    exc: Exception, api_key_env: str, surface: ErrorSurface
+) -> ErrorMapping:
+    return ErrorMapping(
+        409,
+        "index_text_version_mismatch",
+        "已建索引的索引文本口径与当前版本不一致：请执行 siku index --rebuild "
+        "全量重建索引后再检索。",
+    )
+
+
 def _index_corrupt(exc: Exception, api_key_env: str, surface: ErrorSurface) -> ErrorMapping:
     return ErrorMapping(
         409, "index_corrupt", "检索索引已损坏，请执行 siku index --rebuild 重建索引。"
@@ -481,6 +493,7 @@ _DOMAIN_ERROR_FAMILIES: tuple[tuple[type[Exception], _DomainErrorFamily], ...] =
     (ProviderError, _provider),
     (IndexBusyError, _index_busy),
     (ModelConfigMismatchError, _model_config_mismatch),
+    (IndexTextVersionMismatchError, _index_text_version_mismatch),
     (IndexCorruptError, _index_corrupt),
     (IndexUnavailableError, _index_unavailable),
     (InvalidQueryError, _invalid_query),

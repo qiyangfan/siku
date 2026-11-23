@@ -19,11 +19,17 @@ from pathlib import Path
 
 from siku.retrieve.errors import (
     IndexCorruptError,
+    IndexTextVersionMismatchError,
     ModelConfigMismatchError,
     NoteParseError,
     RetrievalError,
 )
-from siku.retrieve.models import ChunkRecord, DocumentRecord, IndexReport
+from siku.retrieve.models import (
+    INDEX_TEXT_VERSION,
+    ChunkRecord,
+    DocumentRecord,
+    IndexReport,
+)
 from siku.retrieve.notes_reader import read_note, scan_note_frontmatters
 from siku.retrieve.providers import (
     EmbeddingProvider,
@@ -101,6 +107,17 @@ def _check_commit_consistency(index: SqliteIndex, vectors_dir: Path) -> None:
             "Index metadata and vector store commit markers do not match; "
             "the index is in an inconsistent state. "
             "Run 'siku index --rebuild' to regenerate it."
+        )
+
+
+def ensure_index_text_version(index: SqliteIndex) -> None:
+    """校验索引记录的索引文本构造版本与当前实现一致；不一致拒绝混用。"""
+    stored = index.get_meta("index_text_version")
+    if stored != INDEX_TEXT_VERSION:
+        raise IndexTextVersionMismatchError(
+            f"Index was built with index text version {stored!r}; "
+            f"the application expects {INDEX_TEXT_VERSION!r}. "
+            "Run 'siku index --rebuild' to rebuild the index explicitly."
         )
 
 
@@ -218,10 +235,11 @@ def _embed_fresh_chunks(
 ) -> None:
     if not fresh_chunks:
         return
-    vectors = embedding_provider.embed([chunk.text for chunk in fresh_chunks])
+    texts = [chunk.index_text or chunk.text for chunk in fresh_chunks]
+    vectors = embedding_provider.embed(texts)
     validate_embedding_output(
         embedding_provider.model_id,
-        [chunk.text for chunk in fresh_chunks],
+        texts,
         vectors,
         embedding_provider.dimensions,
     )
@@ -240,7 +258,7 @@ def _embed_fresh_chunks(
     ]
     tmp_vector_store.add_rows(vector_rows)
     for chunk in fresh_chunks:
-        tmp_index.insert_chunk(chunk, tokenize(chunk.text))
+        tmp_index.insert_chunk(chunk, tokenize(chunk.index_text or chunk.text))
 
 
 def _next_index_version(old_index: SqliteIndex | None, final_db: Path) -> int:
@@ -267,6 +285,7 @@ def _write_index_metadata(
 ) -> None:
     tmp_index.set_meta("index_version", str(index_version))
     tmp_index.set_meta("vectors_commit", commit_id)
+    tmp_index.set_meta("index_text_version", INDEX_TEXT_VERSION)
     metadata = IndexModelMetadata(
         embedding_model_id=embedding_provider.model_id,
         embedding_model_revision=embedding_provider.model_revision,
@@ -319,6 +338,7 @@ def sync_index(
     try:
         # 一致性校验纳入同一 try/finally：校验失败也必须释放 old_index 连接
         if old_index is not None:
+            ensure_index_text_version(old_index)
             _check_model_metadata(old_index, embedding_provider, TOKENIZER_VERSION)
             _check_commit_consistency(old_index, final_vectors)
 

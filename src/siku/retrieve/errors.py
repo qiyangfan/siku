@@ -31,6 +31,10 @@ class ModelConfigMismatchError(IndexUnavailableError):
     """已建索引的模型标识/向量维度与当前配置不一致，拒绝混用，要求显式重建。"""
 
 
+class IndexTextVersionMismatchError(IndexUnavailableError):
+    """索引文本构造版本与当前实现不一致，拒绝混用，要求显式全量重建。"""
+
+
 class IndexCorruptError(IndexUnavailableError):
     """SQLite 元数据与向量库提交标记不一致，索引处于损坏状态。"""
 

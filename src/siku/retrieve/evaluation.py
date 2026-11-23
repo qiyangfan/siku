@@ -247,14 +247,15 @@ def build_config(
     candidate_k: int,
     rrf_k: int,
     *,
+    index_text_version: str,
     provider_kind: str,
     embedding_base_url_host: str,
     reranker_base_url_host: str | None,
 ) -> dict[str, object]:
-    """基线快照的 config 段：模型、通道身份、分词器与检索参数。
+    """基线快照的 config 段：模型、通道身份、索引文本口径、分词器与检索参数。
 
     provider_kind 区分 `api`（embedding+rerank）与 `rerank-none`；主机名不含凭证、
-    端口与路径。跨通道分数不可比。
+    端口与路径。跨通道或跨索引文本口径的分数不可比。
     """
     return {
         "provider_kind": provider_kind,
@@ -266,6 +267,7 @@ def build_config(
         "reranker_model_revision": reranker_model_revision,
         "reranker_base_url_host": reranker_base_url_host,
         "tokenizer_version": tokenizer_version,
+        "index_text_version": index_text_version,
         "top_k": top_k,
         "candidate_k": candidate_k,
         "rrf_k": rrf_k,
@@ -357,7 +359,12 @@ def check_channel_identity(
         return
     if not ({"provider_kind", "embedding_base_url_host"} & set(baseline_config)):
         return
-    identity_keys = ("provider_kind", "embedding_model_id", "embedding_base_url_host")
+    identity_keys = (
+        "provider_kind",
+        "embedding_model_id",
+        "embedding_base_url_host",
+        "index_text_version",
+    )
     mismatches = [
         f"{key}: baseline={baseline_config.get(key)!r} current={current_config.get(key)!r}"
         for key in identity_keys
@@ -365,10 +372,10 @@ def check_channel_identity(
     ]
     if mismatches:
         raise EvaluationError(
-            "Baseline belongs to a different model channel; cross-channel scores "
-            "are not comparable (ADR-0009). Point --baseline at this channel's "
-            "snapshot or generate one with --save-baseline. Mismatched fields: "
-            + "; ".join(mismatches)
+            "Baseline belongs to a different model channel or index text version; "
+            "cross-channel and cross-version scores are not comparable (ADR-0009). "
+            "Point --baseline at the matching snapshot or generate one with "
+            "--save-baseline. Mismatched fields: " + "; ".join(mismatches)
         )
 
 
