@@ -1,6 +1,7 @@
 """抽取缓存的行为测试：键派生、命中/未命中/键变化失效、WAL 与持久化。"""
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -93,7 +94,8 @@ class TestExtractionCache:
         with ExtractionCache(path) as cache:
             cache.put_extraction("key-1", EXTRACTION)
             # 直接注入两类损坏 payload：非法 JSON 与缺字段的合法 JSON
-            with sqlite3.connect(path) as connection:
+            # Connection 作 with 只提交事务、不关连接：外包 closing 保证用完即关
+            with closing(sqlite3.connect(path)) as connection, connection:
                 connection.execute(
                     "INSERT OR REPLACE INTO cache_entries(namespace, cache_key, payload) "
                     "VALUES (?, ?, ?)",

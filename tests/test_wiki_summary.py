@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Sequence
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -132,7 +133,8 @@ class TestWikiSummaryScripts:
         with pytest.raises(LlmEmptyResponseError):
             generate_wiki(tmp_path, summarizer)
         assert summarizer.calls  # 确认确实发起过调用
-        with sqlite3.connect(cache_file_path(tmp_path)) as connection:
+        # Connection 作 with 只提交事务、不关连接：只读查询用 closing 保证用完即关
+        with closing(sqlite3.connect(cache_file_path(tmp_path))) as connection:
             count = connection.execute(
                 "SELECT COUNT(*) FROM cache_entries WHERE namespace = ?",
                 ("summary",),

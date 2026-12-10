@@ -127,8 +127,10 @@ def test_graph_auto_refresh_corrupt_value_falls_back_off(
     registry: SyncRegistry, tmp_path: Path
 ) -> None:
     import sqlite3
+    from contextlib import closing
 
-    with sqlite3.connect(library_db_path(tmp_path / "data")) as connection:
+    # Connection 作 with 只提交事务、不关连接：外包 closing 保证用完即关
+    with closing(sqlite3.connect(library_db_path(tmp_path / "data"))) as connection, connection:
         connection.execute(
             "INSERT INTO sync_settings (key, value) VALUES ('graph_auto_refresh', 'garbage')"
         )
