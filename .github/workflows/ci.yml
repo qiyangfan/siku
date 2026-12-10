@@ -55,7 +55,8 @@ jobs:
           fi
           FILES=$(git diff --name-only "${BASE}...HEAD")
           echo "$FILES"
-          match() { echo "$FILES" | grep -Eq "$1" && echo true || echo false; }
+          # 不用「echo | grep -q」：pipefail 下 grep 提前退出会让 echo 吃到 SIGPIPE，大 diff 被误判成没有变更
+          match() { grep -Eq "$1" <<< "$FILES" && echo true || echo false; }
           {
             echo "sidecar=$(match '(^src/|^scripts/|^pyproject\.toml$|^uv\.lock$)')"
             echo "rust=$(match '(^ui/src-tauri/|^rust-toolchain\.toml$)')"
@@ -223,7 +224,8 @@ jobs:
           curl -sSfL "https://github.com/crate-ci/typos/releases/download/v${VERSION}/${ASSET}" \
             -o "/tmp/${ASSET}"
           echo "${SHA256}  /tmp/${ASSET}" | sha256sum -c -
-          tar -xz -C /usr/local/bin -f "/tmp/${ASSET}" typos
+          # 压缩包内的成员名带 ./ 前缀，解压时须按原名指定
+          tar -xz -C /usr/local/bin -f "/tmp/${ASSET}" ./typos
           typos
 
       - name: shellcheck（shell 脚本）
