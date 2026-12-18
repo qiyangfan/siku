@@ -10,8 +10,6 @@
 from __future__ import annotations
 
 import logging
-import os
-import shutil
 import sqlite3
 import uuid
 from collections.abc import Sequence
@@ -23,6 +21,18 @@ from siku.retrieve.errors import (
     ModelConfigMismatchError,
     NoteParseError,
     RetrievalError,
+)
+from siku.retrieve.index_artifacts import (
+    commit_markers_match,
+    remove_staged_artifacts,
+    replace_staged_pair,
+    staged_artifact_paths,
+)
+from siku.retrieve.index_artifacts import (
+    database_path as database_path,
+)
+from siku.retrieve.index_artifacts import (
+    vectors_dir_path as vectors_dir_path,
 )
 from siku.retrieve.models import (
     INDEX_TEXT_VERSION,
@@ -48,30 +58,9 @@ from siku.retrieve.vector_store import (
 
 logger = logging.getLogger(__name__)
 
-DATABASE_NAME = "retrieval.sqlite3"
-VECTORS_DIR_NAME = "vectors"
-_TEMP_DB_SUFFIX = ".tmp"
-_TEMP_VECTORS_SUFFIX = ".tmp"
-_SQLITE_SIDECARS = ("-wal", "-shm")
-
-
-def database_path(data_dir: Path) -> Path:
-    return data_dir / DATABASE_NAME
-
-
-def vectors_dir_path(data_dir: Path) -> Path:
-    return data_dir / VECTORS_DIR_NAME
-
 
 def _remove_temp_artifacts(data_dir: Path) -> None:
-    tmp_db = data_dir / (DATABASE_NAME + _TEMP_DB_SUFFIX)
-    for suffix in ("", *_SQLITE_SIDECARS):
-        candidate = Path(str(tmp_db) + suffix)
-        if candidate.exists():
-            candidate.unlink()
-    tmp_vectors = data_dir / (VECTORS_DIR_NAME + _TEMP_VECTORS_SUFFIX)
-    if tmp_vectors.is_dir():
-        shutil.rmtree(tmp_vectors, ignore_errors=True)
+    remove_staged_artifacts(*staged_artifact_paths(data_dir))
 
 
 def _classify_sources(
@@ -102,7 +91,7 @@ def _classify_sources(
 def _check_commit_consistency(index: SqliteIndex, vectors_dir: Path) -> None:
     db_commit = index.get_meta("vectors_commit")
     vectors_commit = read_commit_marker(vectors_dir) if vectors_dir.is_dir() else None
-    if db_commit is None or vectors_commit is None or vectors_commit != db_commit:
+    if not commit_markers_match(db_commit, vectors_commit):
         raise IndexCorruptError(
             "Index metadata and vector store commit markers do not match; "
             "the index is in an inconsistent state. "
@@ -299,20 +288,6 @@ def _write_index_metadata(
     tmp_index.set_meta("schema_version", str(SCHEMA_VERSION))
 
 
-def _atomic_swap(final_db: Path, final_vectors: Path, tmp_db: Path, tmp_vectors: Path) -> None:
-    # ---- 原子切换：先换向量目录，再换 SQLite；凭证标记保证崩溃可检出 ----
-    # 旧库残留的 -wal/-shm 必须无条件清掉：换入新库后回放旧 WAL 帧会把
-    # 新库元数据污染成旧值（rebuild 恢复场景尤其可能遇到残留）
-    for suffix in _SQLITE_SIDECARS:
-        sidecar = Path(str(final_db) + suffix)
-        if sidecar.exists():
-            sidecar.unlink()
-    if final_vectors.is_dir():
-        shutil.rmtree(final_vectors)
-    os.replace(tmp_vectors, final_vectors)
-    os.replace(tmp_db, final_db)
-
-
 def sync_index(
     vault: Path,
     data_dir: Path,
@@ -330,8 +305,7 @@ def sync_index(
     final_vectors = vectors_dir_path(data_dir)
 
     old_index = None if rebuild else SqliteIndex.open_if_exists(final_db)
-    tmp_db = data_dir / (DATABASE_NAME + _TEMP_DB_SUFFIX)
-    tmp_vectors = data_dir / (VECTORS_DIR_NAME + _TEMP_VECTORS_SUFFIX)
+    tmp_db, tmp_vectors = staged_artifact_paths(data_dir)
 
     tmp_index: SqliteIndex | None = None
     tmp_vector_store: LanceVectorStore | None = None
@@ -380,7 +354,7 @@ def sync_index(
         if old_index is not None:
             old_index.close()
 
-    _atomic_swap(final_db, final_vectors, tmp_db, tmp_vectors)
+    replace_staged_pair(final_db, final_vectors, tmp_db, tmp_vectors)
 
     logger.info(
         "index sync completed: created=%d updated=%d skipped=%d removed=%d "

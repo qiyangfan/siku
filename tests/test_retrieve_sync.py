@@ -13,11 +13,21 @@ from siku.retrieve.errors import (
     NoteParseError,
     ProviderError,
 )
-from siku.retrieve.indexer import database_path, sync_index, vectors_dir_path
+from siku.retrieve.index_artifacts import (
+    remove_staged_artifacts,
+    replace_staged_pair,
+    staged_artifact_paths,
+)
+from siku.retrieve.indexer import (
+    database_path,
+    sync_index,
+    vectors_dir_path,
+)
 from siku.retrieve.models import INDEX_TEXT_VERSION
 from siku.retrieve.notes_reader import read_note
 from siku.retrieve.store import SqliteIndex
 from siku.retrieve.tokenizer import tokenize
+from siku.retrieve.vector_store import read_commit_marker, write_commit_marker
 
 VAULT = "vault"
 
@@ -102,6 +112,48 @@ class TestFreshSync:
         assert report.total_chunks == 2
         assert bm25_hits(data_dir, "检索增强")
         assert bm25_hits(data_dir, "RTX-4090")
+
+    def test_atomic_swap_replaces_vectors_before_sqlite(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from os import replace as original_replace
+
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        final_db = database_path(data_dir)
+        final_vectors = vectors_dir_path(data_dir)
+        tmp_db, tmp_vectors = staged_artifact_paths(data_dir)
+        final_db.touch()
+        final_vectors.mkdir()
+        tmp_db.touch()
+        tmp_vectors.mkdir()
+        replacements: list[tuple[str, str]] = []
+
+        def record_replace(source: str | Path, target: str | Path) -> None:
+            replacements.append((Path(source).name, Path(target).name))
+            original_replace(source, target)
+
+        monkeypatch.setattr("siku.retrieve.index_artifacts.os.replace", record_replace)
+        replace_staged_pair(final_db, final_vectors, tmp_db, tmp_vectors)
+        assert replacements == [
+            ("vectors.tmp", "vectors"),
+            ("retrieval.sqlite3.tmp", "retrieval.sqlite3"),
+        ]
+
+    def test_temp_cleanup_removes_sqlite_sidecars_and_vector_directory(
+        self, tmp_path: Path
+    ) -> None:
+        data_dir = tmp_path / "data"
+        data_dir.mkdir()
+        tmp_db, tmp_vectors = staged_artifact_paths(data_dir)
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{tmp_db}{suffix}").touch()
+        (tmp_vectors / "nested").mkdir(parents=True)
+        remove_staged_artifacts(tmp_db, tmp_vectors)
+        assert not (data_dir / "retrieval.sqlite3.tmp").exists()
+        assert not (data_dir / "retrieval.sqlite3.tmp-wal").exists()
+        assert not (data_dir / "retrieval.sqlite3.tmp-shm").exists()
+        assert not (data_dir / "vectors.tmp").exists()
 
     def test_embed_receives_all_fresh_chunk_texts(self, vault: Path, tmp_path: Path) -> None:
         provider = FakeEmbeddingProvider()
@@ -312,6 +364,32 @@ class TestModelConsistency:
             sync_index(vault, data_dir, FakeEmbeddingProvider())
         report = sync_index(vault, data_dir, FakeEmbeddingProvider(), rebuild=True)
         assert report.total_chunks == 2
+
+    def test_mismatched_marker_rejects_incremental_sync_and_preserves_old_index(
+        self, vault: Path, tmp_path: Path
+    ) -> None:
+        data_dir = tmp_path / "data"
+        sync_index(vault, data_dir, FakeEmbeddingProvider())
+        index = SqliteIndex.open(database_path(data_dir))
+        original_commit = index.get_meta("vectors_commit")
+        original_sources = index.source_manifest()
+        index.close()
+        write_commit_marker(vectors_dir_path(data_dir), "different-commit")
+
+        with pytest.raises(
+            IndexCorruptError,
+            match="Index metadata and vector store commit markers do not match",
+        ):
+            sync_index(vault, data_dir, FakeEmbeddingProvider())
+
+        index = SqliteIndex.open(database_path(data_dir))
+        try:
+            assert index.get_meta("vectors_commit") == original_commit
+            assert index.source_manifest() == original_sources
+        finally:
+            index.close()
+        assert read_commit_marker(vectors_dir_path(data_dir)) == "different-commit"
+        assert temp_artifacts(data_dir) == []
 
 
 class TestRebuild:

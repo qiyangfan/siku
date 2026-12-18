@@ -17,11 +17,12 @@ from siku.retrieve.errors import (
     ModelConfigMismatchError,
     ProviderError,
 )
-from siku.retrieve.indexer import (
+from siku.retrieve.index_artifacts import (
+    commit_markers_match,
     database_path,
-    ensure_index_text_version,
     vectors_dir_path,
 )
+from siku.retrieve.indexer import ensure_index_text_version
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.providers import (
     EmbeddingProvider,
@@ -116,7 +117,7 @@ class SearchService:
             db_commit = index.get_meta("vectors_commit")
             vectors_dir = vectors_dir_path(self._data_dir)
             vectors_commit = read_commit_marker(vectors_dir) if vectors_dir.is_dir() else None
-            if db_commit is None or vectors_commit is None or vectors_commit != db_commit:
+            if not commit_markers_match(db_commit, vectors_commit):
                 raise IndexCorruptError(
                     "Index metadata and vector store commit markers do not match; "
                     "run 'siku index --rebuild' to regenerate the index."

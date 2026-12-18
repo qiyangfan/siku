@@ -31,7 +31,7 @@ from siku.retrieve.reduction import (
     stage_index_reduction,
 )
 from siku.retrieve.store import SqliteIndex
-from siku.retrieve.vector_store import LanceVectorStore, read_commit_marker
+from siku.retrieve.vector_store import LanceVectorStore, read_commit_marker, write_commit_marker
 from siku.sync.locking import LibraryWriteBusyError, library_write_lock
 from siku.sync.registry import SyncEntry, SyncRegistry
 from siku.sync.removal import (
@@ -242,6 +242,35 @@ def test_index_reduction_needs_no_model_endpoint(tmp_path: Path) -> None:
     finally:
         index.close()
     assert read_commit_marker(vectors_dir_path(data_dir)) == db_commit
+
+
+def test_reduction_rejects_mismatched_commit_and_preserves_index(tmp_path: Path) -> None:
+    _service, _registry, vault, data_dir = make_service(tmp_path)
+    external = tmp_path / "external"
+    source_id = ingest_manual(vault, external, "a.md", b"# A")
+    ingest_manual(vault, external, "b.md", b"# B")
+    sync_index(vault, data_dir, FakeEmbeddingProvider())
+    index = SqliteIndex.open(database_path(data_dir))
+    original_commit = index.get_meta("vectors_commit")
+    original_sources = index.source_manifest()
+    index.close()
+    write_commit_marker(vectors_dir_path(data_dir), "different-commit")
+
+    from siku.retrieve.errors import IndexCorruptError
+
+    with pytest.raises(
+        IndexCorruptError,
+        match="Index metadata and vector store commit markers do not match",
+    ):
+        stage_index_reduction(data_dir, {source_id})
+
+    index = SqliteIndex.open(database_path(data_dir))
+    try:
+        assert index.get_meta("vectors_commit") == original_commit
+        assert index.source_manifest() == original_sources
+    finally:
+        index.close()
+    assert read_commit_marker(vectors_dir_path(data_dir)) == "different-commit"
 
 
 def test_pending_reduction_recovers_after_vector_only_switch(tmp_path: Path) -> None:

@@ -11,20 +11,18 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import shutil
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
 from siku.retrieve.errors import IndexCorruptError, RetrievalError
-from siku.retrieve.indexer import (
-    _SQLITE_SIDECARS,
-    _TEMP_DB_SUFFIX,
-    _TEMP_VECTORS_SUFFIX,
-    DATABASE_NAME,
-    VECTORS_DIR_NAME,
+from siku.retrieve.index_artifacts import (
+    commit_markers_match,
     database_path,
+    remove_staged_artifacts,
+    replace_staged_pair,
+    replace_staged_sqlite,
+    staged_artifact_paths,
     vectors_dir_path,
 )
 from siku.retrieve.store import SCHEMA_VERSION, SqliteIndex
@@ -51,10 +49,7 @@ class StagedReduction:
 
 
 def _staged_paths(data_dir: Path) -> tuple[Path, Path]:
-    return (
-        data_dir / (DATABASE_NAME + _TEMP_DB_SUFFIX),
-        data_dir / (VECTORS_DIR_NAME + _TEMP_VECTORS_SUFFIX),
-    )
+    return staged_artifact_paths(data_dir)
 
 
 def stage_index_reduction(
@@ -81,14 +76,14 @@ def stage_index_reduction(
         if not removed_present:
             # 目标已不在索引中（重试时恢复路径已完成发布）：清理残片并返回。
             old_index.close()
-            _remove_staged_pair(tmp_db, tmp_vectors)
+            remove_staged_artifacts(tmp_db, tmp_vectors)
             return None
         remaining_ids = [source_id for source_id in manifest if source_id not in remove_source_ids]
 
         old_meta = old_index.meta_items()
         old_dimensions = _stored_dimensions(old_meta)
         # 覆盖式重建暂存对：残留的上一次未配对半成品不属于可恢复依据
-        _remove_staged_pair(tmp_db, tmp_vectors)
+        remove_staged_artifacts(tmp_db, tmp_vectors)
         tmp_index = SqliteIndex.create(tmp_db)
         tmp_store = LanceVectorStore.create(tmp_vectors, old_dimensions)
         if remaining_ids:
@@ -116,7 +111,7 @@ def stage_index_reduction(
             tmp_store.close()
         if old_vectors is not None:
             old_vectors.close()
-        _remove_staged_pair(tmp_db, tmp_vectors)
+        remove_staged_artifacts(tmp_db, tmp_vectors)
         raise
     finally:
         old_index.close()
@@ -214,7 +209,7 @@ def _validate_staged_build(
 def _check_commit_consistency_standalone(index: SqliteIndex, final_vectors: Path) -> None:
     db_commit = index.get_meta("vectors_commit")
     vectors_commit = read_commit_marker(final_vectors) if final_vectors.is_dir() else None
-    if db_commit is None or vectors_commit is None or vectors_commit != db_commit:
+    if not commit_markers_match(db_commit, vectors_commit):
         raise IndexCorruptError(
             "Index metadata and vector store commit markers do not match; "
             "the index is in an inconsistent state. "
@@ -261,7 +256,7 @@ def inspect_staged_reduction(data_dir: Path) -> StagedReduction | None:
                 " run the removal retry or 'siku index --rebuild'."
             )
         commits.append(marker)
-    if len(set(commits)) != 1:
+    if len(commits) == 2 and not commit_markers_match(commits[0], commits[1]):
         raise IndexCorruptError(
             "A staged index reduction is present but its commit markers do not"
             " pair; run the removal retry or 'siku index --rebuild'."
@@ -274,14 +269,7 @@ def publish_staged_reduction(data_dir: Path, staged: StagedReduction) -> None:
     final_db = database_path(data_dir)
     final_vectors = vectors_dir_path(data_dir)
     tmp_db, tmp_vectors = _staged_paths(data_dir)
-    for suffix in _SQLITE_SIDECARS:
-        sidecar = Path(str(final_db) + suffix)
-        if sidecar.exists():
-            sidecar.unlink()
-    if final_vectors.is_dir():
-        shutil.rmtree(final_vectors)
-    os.replace(tmp_vectors, final_vectors)
-    os.replace(tmp_db, final_db)
+    replace_staged_pair(final_db, final_vectors, tmp_db, tmp_vectors)
     logger.info(
         "index reduction published: removed=%d commit=%s",
         len(staged.removed_source_ids),
@@ -291,17 +279,7 @@ def publish_staged_reduction(data_dir: Path, staged: StagedReduction) -> None:
 
 def remove_staged_reduction(data_dir: Path) -> None:
     """丢弃暂存对（取消在物理删除前的路径使用）。"""
-    tmp_db, tmp_vectors = _staged_paths(data_dir)
-    _remove_staged_pair(tmp_db, tmp_vectors)
-
-
-def _remove_staged_pair(tmp_db: Path, tmp_vectors: Path) -> None:
-    for suffix in ("", *_SQLITE_SIDECARS):
-        candidate = Path(str(tmp_db) + suffix)
-        if candidate.exists():
-            candidate.unlink()
-    if tmp_vectors.is_dir():
-        shutil.rmtree(tmp_vectors, ignore_errors=True)
+    remove_staged_artifacts(*_staged_paths(data_dir))
 
 
 def recover_pending_reduction(data_dir: Path) -> bool:
@@ -316,7 +294,7 @@ def recover_pending_reduction(data_dir: Path) -> bool:
     final_db = database_path(data_dir)
     final_vectors = vectors_dir_path(data_dir)
     tmp_db, tmp_vectors = _staged_paths(data_dir)
-    vectors_done = read_commit_marker(final_vectors) == staged.commit_id
+    vectors_done = commit_markers_match(staged.commit_id, read_commit_marker(final_vectors))
     sqlite_done = False
     final_index = SqliteIndex.open_if_exists(final_db)
     if final_index is not None:
@@ -335,11 +313,7 @@ def recover_pending_reduction(data_dir: Path) -> bool:
                 "Pending index reduction lost its staged SQLite before the switch;"
                 " run 'siku index --rebuild' to regenerate the index."
             )
-        for suffix in _SQLITE_SIDECARS:
-            sidecar = Path(str(final_db) + suffix)
-            if sidecar.exists():
-                sidecar.unlink()
-        os.replace(tmp_db, final_db)
+        replace_staged_sqlite(tmp_db, final_db)
         remove_staged_reduction(data_dir)
         logger.info(
             "pending index reduction recovered (sqlite switch): commit=%s",

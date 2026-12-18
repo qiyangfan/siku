@@ -113,11 +113,12 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
 
 ### 2026-12-17 新增（结构优化：先收敛存储不变量）
 
-1. **refactor-index-artifact-transactions**（队列首位，提案已立、0/7 待 apply；原排在其后的
-   两项质量门禁均已归档）：把索引同步
-   与无模型来源消减中重复的 SQLite/LanceDB 提交标记校验、暂存对清理与成对发布收敛为
-   共享原语；保留来源消减专属的中断恢复分支及两条路径各自不同的构建校验。纯重构，
-   `skip_specs: true`；整仓结构审查与 23 种 GoF 模式适配矩阵见对应 OpenSpec `design.md`。
+1. ~~refactor-index-artifact-transactions~~ ✅（2026-12-18，归档
+   `2026-12-17-refactor-index-artifact-transactions`，skip_specs）：索引同步与无模型来源
+   消减共用 SQLite/LanceDB 提交标记校验、暂存清理、成对发布及 SQLite 单侧替换；
+   保留消减专属恢复分支和两条构建校验。全量 pytest 953 passed、Ruff 与 OpenSpec
+   strict 通过，DashScope golden set Recall@5=0.9375 / MRR@10=0.8927；基线未改。
+   设计与验收证据见归档 `design.md`、`review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 

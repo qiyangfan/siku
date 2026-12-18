@@ -16,6 +16,7 @@ from siku.retrieve.indexer import database_path, sync_index, vectors_dir_path
 from siku.retrieve.models import SearchOptions
 from siku.retrieve.service import SearchService, _reciprocal_rank_fusion
 from siku.retrieve.store import SqliteIndex
+from siku.retrieve.vector_store import write_commit_marker
 
 VAULT = "vault"
 
@@ -226,7 +227,19 @@ class TestSearchErrors:
     def test_missing_vector_commit_marker_is_corrupt(self, corpus: tuple[Path, Path]) -> None:
         _, data_dir = corpus
         (vectors_dir_path(data_dir) / ".commit").unlink()
-        with pytest.raises(IndexCorruptError):
+        with pytest.raises(
+            IndexCorruptError,
+            match="Index metadata and vector store commit markers do not match",
+        ):
+            make_service(data_dir).search("检索")
+
+    def test_mismatched_vector_commit_marker_is_corrupt(self, corpus: tuple[Path, Path]) -> None:
+        _, data_dir = corpus
+        write_commit_marker(vectors_dir_path(data_dir), "different-commit")
+        with pytest.raises(
+            IndexCorruptError,
+            match="Index metadata and vector store commit markers do not match",
+        ):
             make_service(data_dir).search("检索")
 
     def test_query_embed_failure_returns_no_partial_results(
