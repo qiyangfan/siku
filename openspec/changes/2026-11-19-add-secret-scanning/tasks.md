@@ -36,6 +36,10 @@
 - [ ] 4.1 将 `security / secrets` 设为 `main` 的 required check——**阻塞**：账号级
   Actions 锁定自 2026-11-09 未解除，job 不会上报；此时设 required 会把所有 PR 永久卡住。
   待 CI 可跑、首跑绿后在同轮授权下执行（gh 命令见 review.md「待授权动作」）。
+  **2026-12-18 更新**：锁定已解除，`secrets` 首跑绿（push `0182c85`，security run
+  48482079332），PR 事件同样上报，原阻塞已消失。剩余为 owner 裁决：review.md 原命令带
+  `enforce_admins=true`，会拒掉直推 `main`，与单分支直推流程冲突；可选实现见 review.md
+  「待授权动作」第 1 条的 2026-12-18 复核。
 
 ## 5. 收尾
 

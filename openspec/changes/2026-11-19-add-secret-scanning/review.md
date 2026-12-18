@@ -1,7 +1,7 @@
 # 评审记录：2026-11-19-add-secret-scanning
 
-> apply 阶段实现证据（2026-11-19）；独立评审已于 2026-11-21 本地完成（见文末），
-> 归档仍待 PR 合并。
+> apply 阶段实现证据（2026-11-19）；独立评审已于 2026-11-21 本地完成（见文末）。
+> 2026-12-18：已推送、`secrets` 首跑绿，归档仅待 4.1 的 required 裁决。
 
 ## 实现证据
 
@@ -49,21 +49,37 @@
      -F 'restrictions='
    ```
    实际执行前按仓库当时的 ruleset 现状复核（当前 `rulesets` 为空、`main` 未受保护）。
+   **2026-12-18 复核**（ruleset 现状已变，上述命令未执行）：`protect-main` ruleset
+   （id 28122377，2026-11-26 建）处于 disabled，仅含 `deletion` 与 `non_fast_forward`，
+   无 bypass actor；classic 分支保护未设；`secrets` 首跑已绿。`enforce_admins=true` 会把
+   管理员的直推 `main` 一并拒掉（新提交在推送时刻不可能已有通过的检查），与 AGENTS.md
+   单分支直推冲突。可选实现，待 owner 选择：
+   (a) 另建 active ruleset，`required_status_checks` 填 `security / secrets` 与
+   `CI / 测试（Python 3.12）`，bypass list 加 Repository admin（always）——直推不受
+   影响，Dependabot 等 PR 须绿才能合并；
+   (b) 按上述原命令执行，改走 PR 流程并同步修订 AGENTS.md 的单分支条款；
+   (c) 不设 required，4.1 记为 owner 裁决放弃。
+   注意：在途 15 个 Dependabot PR 中有 14 个的 head 仍是锁定期的失败结果，启用
+   required 后需 rebase 重跑才能变绿。
 2. **提交与推送**：按用户逐次授权；推送后观察 `security` 首跑与 required 生效。
 3. **pre-commit 本机实跑**：`uv run pre-commit run gitleaks --all-files` 需联网拉取
    hook 环境，7 分钟无进展已终止（网络受限）；`validate-config` 已通过，语义面由 CI
    同为 gitleaks 8.30.1 + 同一 `.gitleaks.toml` 兜底。
+   **2026-12-18**：钩子环境已在本机缓存，实跑
+   `pre-commit run gitleaks --all-files` → `Detect hardcoded secrets ... Passed`，本项闭环。
 
 ## 遗留
 
-- 分支保护 required 未设（原因见上），HANDOFF 已记。
-- CI 首跑未执行（账号级锁定 + 未推送）。
+- 分支保护 required 未设，待 owner 裁决（见「待授权动作」第 1 条的 2026-12-18 复核）。
+- ~~CI 首跑未执行（账号级锁定 + 未推送）。~~ 2026-12-18：已推送且首跑绿，此项闭环。
+- ~~pre-commit 本机实跑无证据。~~ 2026-12-18：实跑 Passed，见「待授权动作」第 3 条。
 
 ## 归档前清单
 
 - [x] 独立评审（2026-11-21，本地复核，结论见文末）
-- [ ] `security / secrets` 首跑绿、设为 required——阻塞：账号级 Actions 锁定未解除
-- [ ] 门禁矩阵回填 `docs/HANDOFF.md`——依赖上一条的首跑结果
+- [ ] `security / secrets` 首跑绿、设为 required——首跑已绿（2026-12-10，push `0182c85`）；
+  required 待 owner 裁决
+- [x] 门禁矩阵回填 `docs/HANDOFF.md`——2026-12-18 已回填
 
 ## 独立评审（2026-11-21）
 

@@ -63,7 +63,9 @@
 
 - [x] 5.1 `openspec validate 2026-11-19-add-python-quality-gates --strict` 通过。
 - [x] 5.2 `docs/HANDOFF.md` 整体重写：本批状态、push/billing 结论、秘密扫描保留结论、遗留。
-- [ ] 5.3 提交/推送按用户逐次授权；CI 全绿后再归档（账号级 Actions 锁定未解除）。
+- [x] 5.3 提交/推送按用户逐次授权；CI 全绿后再归档。2026-12-18 核验：Actions 锁定已解除，
+  push `0182c85` 的 CI run 48482079352 全绿，含 Pylint 模块体积 / Pylint 警告/错误 /
+  依赖边界（import-linter）三步。
 
 ## Workflow follow-up
 

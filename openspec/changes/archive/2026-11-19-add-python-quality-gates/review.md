@@ -1,6 +1,7 @@
 # 评审记录：2026-11-19-add-python-quality-gates
 
-> apply 阶段实现证据（2026-11-19）；尚未提交/推送，CI 未绿，按纪律保持 active、不归档。
+> apply 阶段实现证据（2026-11-19）；当时尚未提交/推送、CI 未绿。2026-12-18 核验
+> push `0182c85` CI 全绿后归档，见文末「归档补记」。
 
 ## 门禁与基线
 
@@ -98,8 +99,8 @@
 ## 归档前清单
 
 - [x] 独立评审（2026-11-21，本地复核，发现并修复 1 处回归，见文末）
-- [ ] 提交/推送后 CI 全绿（含 pylint / lint-imports 两步）——阻塞于账号级 Actions 锁定
-- [ ] `security / secrets` 与测试 job 设为 required——同上
+- [x] 提交/推送后 CI 全绿（含 pylint / lint-imports 两步）——2026-12-18 核验，见文末「归档补记」
+- [ ] `security / secrets` 与测试 job 设为 required——未随本 change 落地，仍待 owner 裁决
 
 ## 独立评审（2026-11-21）
 
@@ -121,3 +122,14 @@
 `source._connection`；基准脚本改为在计时段内 `checkpoint_and_close()`
 （提交与 WAL 截断本就属写入成本）。修复后上述门禁全绿，`test_retrieve_store.py`
 等 8 个相关套件通过。CI 全绿与 required 仍待外部条件。
+
+## 归档补记（2026-12-18）
+
+- 账号级 Actions 锁定已解除：push `0182c85`（2026-12-10）的 CI run 48482079352 全绿，
+  「测试（Python 3.12）」含 Pylint 模块体积、Pylint 警告/错误（src + scripts）、依赖边界
+  （import-linter）三步均 success；同一提交的 security 与 codeql 工作流亦 success。
+- 实现提交：`f718b73`（pyproject 门禁 + ci.yml 落点）与 `76bf896`（独立评审后收敛
+  `SqliteIndex` 公开方法面）。
+- `security / secrets` 与测试 job 的 required check 未随本 change 落地：原定命令带
+  `enforce_admins=true`，会拒掉直推 `main`，待 owner 裁决；跟踪项为
+  `2026-11-19-add-secret-scanning` 的任务 4.1。
