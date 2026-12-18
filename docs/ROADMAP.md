@@ -111,6 +111,13 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
   23.58 MB/s（1.97×）；编译型 Python 2.06–2.12× 未达 3×，owner 裁决停在 M1、
   不采纳 Rust/PyO3 与 M3 集成。口径与阈值见归档的 review/design。
 
+### 2026-12-17 新增（结构优化：先收敛存储不变量）
+
+1. **refactor-index-artifact-transactions**（排在两项在途质量门禁收尾后）：把索引同步
+   与无模型来源消减中重复的 SQLite/LanceDB 提交标记校验、暂存对清理与成对发布收敛为
+   共享原语；保留来源消减专属的中断恢复分支及两条路径各自不同的构建校验。纯重构，
+   `skip_specs: true`；整仓结构审查与 23 种 GoF 模式适配矩阵见对应 OpenSpec `design.md`。
+
 ## 各阶段一句话目标
 
 + **Phase 1**：让语料"进得来"——任何格式丢进 `vault/`，投影与锚点自动落位，重跑无害。
