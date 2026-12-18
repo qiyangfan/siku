@@ -33,19 +33,24 @@
 
 ## 4. 分支保护 required
 
-- [ ] 4.1 将 `security / secrets` 设为 `main` 的 required check——**阻塞**：账号级
+- [x] 4.1 将 `security / secrets` 设为 `main` 的 required check——**阻塞**：账号级
   Actions 锁定自 2026-11-09 未解除，job 不会上报；此时设 required 会把所有 PR 永久卡住。
   待 CI 可跑、首跑绿后在同轮授权下执行（gh 命令见 review.md「待授权动作」）。
   **2026-12-18 更新**：锁定已解除，`secrets` 首跑绿（push `0182c85`，security run
   48482079332），PR 事件同样上报，原阻塞已消失。剩余为 owner 裁决：review.md 原命令带
   `enforce_admins=true`，会拒掉直推 `main`，与单分支直推流程冲突；可选实现见 review.md
   「待授权动作」第 1 条的 2026-12-18 复核。
+  **2026-12-18 落地**：owner 授权代为决定，采用复核里的 (a)。另建 active ruleset
+  `require-checks-on-main`（id 29879555）：`required_status_checks` 为 `security / secrets`
+  与 `CI / 测试（Python 3.12）`，均钉到 GitHub Actions（integration 15368）；Repository
+  admin（actor 5）bypass always，直推 `main` 不受影响。原命令未执行，`protect-main` 未动。
 
 ## 5. 收尾
 
 - [x] 5.1 `openspec validate 2026-11-19-add-secret-scanning --strict` 通过。
 - [x] 5.2 `docs/HANDOFF.md` 整体重写（≤60 行）：改动清单、验证证据、遗留项。
-- [ ] 5.3 推送与提交按用户逐次授权执行；PR 合并后归档本 change（`skip_specs`）。
+- [x] 5.3 推送与提交按用户逐次授权执行；PR 合并后归档本 change（`skip_specs`）。
+  2026-12-18：4.1 落地后归档；本仓库单分支直推，无 PR 合并环节。
 
 ## Workflow follow-up
 

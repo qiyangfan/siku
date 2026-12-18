@@ -113,8 +113,8 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
 
 ### 2026-12-17 新增（结构优化：先收敛存储不变量）
 
-1. **refactor-index-artifact-transactions**（提案已立、0/7 待 apply；原排在两项质量门禁
-   归档之后，现其一已归档、另一仅余 required 裁决，与代码无依赖）：把索引同步
+1. **refactor-index-artifact-transactions**（队列首位，提案已立、0/7 待 apply；原排在其后的
+   两项质量门禁均已归档）：把索引同步
    与无模型来源消减中重复的 SQLite/LanceDB 提交标记校验、暂存对清理与成对发布收敛为
    共享原语；保留来源消减专属的中断恢复分支及两条路径各自不同的构建校验。纯重构，
    `skip_specs: true`；整仓结构审查与 23 种 GoF 模式适配矩阵见对应 OpenSpec `design.md`。
@@ -126,8 +126,10 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
   `C901`/`PLR0912`/`PLR0915` 与 `PERF`/`RET`/`TID`/`ICN` 命中清零，pylint 模块体积与
   三条 R09xx 规则、import-linter 三条依赖边界契约阻断入 CI。实现随 `f718b73` /
   `76bf896` 推送；CI 首绿 2026-12-10（run 48482079352），归档仅滞后于 Actions 锁定。
-+ **add-secret-scanning**（在途 11/13）：gitleaks 门禁已落地、`secrets` 首跑绿；仅余
-  4.1 required check 待 owner 裁决（原命令的 `enforce_admins=true` 会拦直推 `main`）。
++ ~~add-secret-scanning~~ ✅（2026-12-18，归档 `2026-11-19-add-secret-scanning`，
+  skip_specs）：gitleaks 8.30.1 密钥扫描门禁（`.gitleaks.toml` + `security.yml` 的
+  `secrets` job + pre-commit 首位 hook）；`secrets` 与 `CI / 测试（Python 3.12）`经 ruleset
+  `require-checks-on-main` 设为 main 的 required check，Repository admin bypass，直推不受影响。
 
 ## 各阶段一句话目标
 
