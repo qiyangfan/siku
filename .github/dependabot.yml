@@ -10,3 +10,8 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    groups:
+      # CodeQL 要求同一工作流的 init/autobuild/analyze 同版本,拆成三个 PR 各自必红。
+      codeql-action:
+        patterns:
+          - "github/codeql-action*"
