@@ -7,6 +7,11 @@ updates:
     directory: "/"
     schedule:
       interval: "monthly"
+    groups:
+      # codeql-action 的 init/analyze/autobuild 须工作流内同版本运行，拆分更新必红，
+      # 联合成单个 PR。
+      codeql-action:
+        patterns: ["github/codeql-action*"]
   # 三套依赖清单分别覆盖：Python（uv.lock）、前端（ui/package-lock.json）、
   # Rust 桌面壳（ui/src-tauri/Cargo.lock）。月度与 Actions 同频，控制流水线消耗。
   - package-ecosystem: "uv"
