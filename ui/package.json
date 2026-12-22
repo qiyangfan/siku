@@ -19,6 +19,9 @@
     "size": "size-limit",
     "tauri": "tauri"
   },
+  "overrides": {
+    "parse5": "8.1.1"
+  },
   "size-limit": [
     {
       "name": "JS 入口（brotli）",
