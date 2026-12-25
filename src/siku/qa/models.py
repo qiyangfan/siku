@@ -12,6 +12,9 @@ MAX_TOP_K = 20
 MAX_CANDIDATE_K = 100
 MAX_CONTEXT_CHARS = 24_000
 PROMPT_VERSION = "grounded-qa-v1"
+# 有来源问答的缺省取样：与 MCP/HTTP 工具面的提问入口共用同一缺省值
+ANSWER_DEFAULT_TOP_K = 6
+ANSWER_DEFAULT_CANDIDATE_K = 30
 
 
 @dataclass(frozen=True)

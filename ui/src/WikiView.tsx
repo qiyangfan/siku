@@ -2,33 +2,17 @@ import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   buildGraph,
+  connectionFallback,
   generateWiki,
   getWikiEntries,
   getWikiEntry,
-  type ApiError,
-  type WikiEntryDetail,
+  isApiError,
   type WikiEntries,
+  type WikiEntryDetail,
 } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { formatDateTime } from "./datetime";
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
 
 // 非法输入由 datetime 单源按原样回退，本包装保持既有签名语义
 function formatGeneratedAt(iso: string): string {

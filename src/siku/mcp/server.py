@@ -31,16 +31,25 @@ from siku.api.reading import (
     graph_search,
     read_note_detail,
 )
+from siku.cli.core import library_write_guard
 from siku.graph.errors import GraphArtifactsMissingError, GraphStoreCorruptError
 from siku.graph.providers import DEFAULT_API_KEY_ENV, HttpxLlmProvider
 from siku.ingest import IngestError, ingest_path
 from siku.model_supply import (
     ChannelValues,
     build_embedding_provider,
+    build_llm_provider,
     build_reranker_provider,
     resolve_embedding_channel,
     resolve_llm_channel,
     resolve_rerank_channel,
+)
+from siku.qa.models import (
+    ANSWER_DEFAULT_CANDIDATE_K,
+    ANSWER_DEFAULT_TOP_K,
+    MAX_CANDIDATE_K,
+    MAX_QUESTION_CHARS,
+    MAX_TOP_K,
 )
 from siku.qa.service import AnswerService
 from siku.retrieve.entity_join import DEFAULT_LIMIT, entity_join_search
@@ -51,17 +60,13 @@ from siku.retrieve.errors import (
 )
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.service import SearchService
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
+from siku.sync.locking import LibraryWriteBusyError
 from siku.sync.registry import SyncRegistry, library_db_path
-from siku.sync.removal import ensure_library_writable
 
 logger = logging.getLogger(__name__)
 
 # read_document 的结果上限；超限时截断并返回总字符数。
 _READ_DOCUMENT_MAX_CHARS = 20_000
-
-# MCP 写入的锁等待上限，与 CLI 相同。
-_MCP_WRITE_LOCK_TIMEOUT_SECS = 2.0
 
 
 class McpToolError(Exception):
@@ -98,10 +103,9 @@ def _library_busy() -> McpToolError:
 
 @contextmanager
 def _library_write_guard(vault: Path, data_dir: Path) -> Iterator[None]:
-    """MCP 写命令的统一前置：跨进程写锁与中断移除的恢复。"""
+    """MCP 写命令的统一前置：与 CLI 共用同一锁守卫，忙转 McpToolError。"""
     try:
-        with library_write_lock(vault, timeout=_MCP_WRITE_LOCK_TIMEOUT_SECS):
-            ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        with library_write_guard(vault, data_dir):
             yield
     except LibraryWriteBusyError as exc:
         raise _library_busy() from exc
@@ -137,13 +141,7 @@ def _search_service(data_dir: Path) -> SearchService:
 def _answer_provider() -> HttpxLlmProvider:
     """现解析 LLM 通道并构建问答 provider（与 serve 的 _llm_provider_factory 同口径）。"""
     channel = resolve_llm_channel(ChannelValues())
-    return HttpxLlmProvider(
-        base_url=channel.base_url,
-        model_id=channel.model,
-        api_key=channel.api_key.get_secret_value() if channel.api_key else None,
-        api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
-        protocol=channel.protocol,
-    )
+    return build_llm_provider(channel)
 
 
 # ---------------------------------------------------------------------------
@@ -152,18 +150,7 @@ def _answer_provider() -> HttpxLlmProvider:
 
 
 def _result_to_dict(result: SearchResult) -> dict[str, Any]:
-    return {
-        "chunk_id": result.chunk_id,
-        "source_name": result.citation.source_name,
-        "note_path": result.citation.note_path,
-        "source_hash": result.citation.source_hash,
-        "anchor": result.citation.anchor,
-        "text": result.text,
-        "bm25_score": result.bm25_score,
-        "vector_score": result.vector_score,
-        "hybrid_score": result.hybrid_score,
-        "rerank_score": result.rerank_score,
-    }
+    return result.to_payload()
 
 
 def tool_search(
@@ -196,8 +183,8 @@ def tool_ask(
     *,
     vault: Path,
     data_dir: Path,
-    top_k: int = 6,
-    candidate_k: int = 30,
+    top_k: int = ANSWER_DEFAULT_TOP_K,
+    candidate_k: int = ANSWER_DEFAULT_CANDIDATE_K,
 ) -> dict[str, Any]:
     """单轮有来源问答：证据不足是正常结果（非失败），引用可回跳投影。"""
     request_id = uuid.uuid4().hex
@@ -407,9 +394,16 @@ def build_server(*, vault: Path, data_dir: Path) -> MCPServer:
 
     @mcp.tool()
     def ask(
-        question: Annotated[str, Field(min_length=1, description="自然语言问题")],
-        top_k: Annotated[int, Field(ge=1, description="检索结果数")] = 6,
-        candidate_k: Annotated[int, Field(ge=1, description="召回候选数")] = 30,
+        question: Annotated[
+            str,
+            Field(min_length=1, max_length=MAX_QUESTION_CHARS, description="自然语言问题"),
+        ],
+        top_k: Annotated[
+            int, Field(ge=1, le=MAX_TOP_K, description="检索结果数")
+        ] = ANSWER_DEFAULT_TOP_K,
+        candidate_k: Annotated[
+            int, Field(ge=1, le=MAX_CANDIDATE_K, description="召回候选数")
+        ] = ANSWER_DEFAULT_CANDIDATE_K,
     ) -> dict[str, Any]:
         """对资料库做单轮有来源问答；证据不足返回 insufficient_evidence=true（正常结果）。"""
         return _call(

@@ -8,12 +8,6 @@ from typing import Annotated
 
 import typer
 
-from siku.api.messages import (
-    graph_error_message as _graph_error_message,
-)
-from siku.api.messages import (
-    retrieval_error_message as _retrieval_error_message,
-)
 from siku.cli.app import (
     DEFAULT_DATA_DIR,
     DEFAULT_VAULT,
@@ -22,10 +16,11 @@ from siku.cli.app import (
     protocol_value,
 )
 from siku.cli.core import (
+    cli_write_guard,
     fail,
-    library_write_guard,
     llm_config_error_message,
 )
+from siku.cli.errors import graph_stage_fail
 from siku.graph.community import SummaryIdentity
 from siku.graph.errors import (
     GraphError,
@@ -33,7 +28,6 @@ from siku.graph.errors import (
 from siku.graph.extractor import LlmGraphExtractor
 from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
-    HttpxLlmProvider,
 )
 from siku.graph.refresh import (
     full_reextract_warning,
@@ -42,6 +36,7 @@ from siku.graph.report import SCALE_WARN_EDGES
 from siku.graph.service import build_graph
 from siku.model_supply import (
     ChannelValues,
+    build_llm_provider,
     resolve_llm_channel,
 )
 from siku.retrieve.errors import (
@@ -94,22 +89,14 @@ def graph(
     except ModelNotAvailableError as exc:
         fail(llm_config_error_message(exc), exc)
     resolved_key_env = llm.api_key_env or DEFAULT_API_KEY_ENV
-    extractor = LlmGraphExtractor(
-        provider=HttpxLlmProvider(
-            base_url=llm.base_url,
-            model_id=llm.model,
-            api_key_env=resolved_key_env,
-            api_key=llm.api_key.get_secret_value() if llm.api_key else None,
-            protocol=llm.protocol,
-        )
-    )
+    extractor = LlmGraphExtractor(provider=build_llm_provider(llm))
     summarizer: CommunitySummarizer | None = None
     try:
         # 告警写 stderr，保证 --json 的 stdout 是纯 JSON。
         warning = full_reextract_warning(vault, data_dir, extractor)
         if warning is not None:
             typer.echo(warning, err=True)
-        with library_write_guard(vault, data_dir):
+        with cli_write_guard(vault, data_dir):
             result = build_graph(
                 vault,
                 data_dir,
@@ -119,20 +106,10 @@ def graph(
             )
             if result.empty_corpus:
                 # 空语料时零社区、无 LLM 调用，缺 key 也能生成空总目。
-                summarizer = CommunitySummarizer(
-                    provider=HttpxLlmProvider(
-                        base_url=llm.base_url,
-                        model_id=llm.model,
-                        api_key_env=resolved_key_env,
-                        api_key=llm.api_key.get_secret_value() if llm.api_key else None,
-                        protocol=llm.protocol,
-                    )
-                )
+                summarizer = CommunitySummarizer(provider=build_llm_provider(llm))
                 generate_wiki(data_dir, summarizer)
     except (GraphError, RetrievalError) as exc:
-        if isinstance(exc, RetrievalError):
-            fail(f"图谱构建失败: {_retrieval_error_message(exc)}", exc)
-        fail(f"图谱构建失败: {_graph_error_message(exc, resolved_key_env)}", exc)
+        graph_stage_fail("图谱构建失败", exc, resolved_key_env)
     finally:
         extractor.close()
         if summarizer is not None:
@@ -212,25 +189,12 @@ def wiki(
         )
     except ModelNotAvailableError as exc:
         fail(llm_config_error_message(exc), exc)
-    summarizer = CommunitySummarizer(
-        provider=HttpxLlmProvider(
-            base_url=llm.base_url,
-            model_id=llm.model,
-            api_key_env=llm.api_key_env or DEFAULT_API_KEY_ENV,
-            api_key=llm.api_key.get_secret_value() if llm.api_key else None,
-            protocol=llm.protocol,
-        )
-    )
+    summarizer = CommunitySummarizer(provider=build_llm_provider(llm))
     try:
-        with library_write_guard(DEFAULT_VAULT, data_dir):
+        with cli_write_guard(DEFAULT_VAULT, data_dir):
             result = generate_wiki(data_dir, summarizer)
     except (GraphError, RetrievalError) as exc:
-        if isinstance(exc, RetrievalError):
-            fail(f"wiki 生成失败: {_retrieval_error_message(exc)}", exc)
-        fail(
-            f"wiki 生成失败: {_graph_error_message(exc, llm.api_key_env or DEFAULT_API_KEY_ENV)}",
-            exc,
-        )
+        graph_stage_fail("wiki 生成失败", exc, llm.api_key_env or DEFAULT_API_KEY_ENV)
     finally:
         summarizer.close()
     if json_output:

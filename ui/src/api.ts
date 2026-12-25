@@ -3,6 +3,23 @@ export type ApiError = {
   message: string;
 };
 
+export function isApiError(error: unknown): error is ApiError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "message" in error &&
+    typeof error.message === "string"
+  );
+}
+
+export function connectionFallback(caught: unknown): string {
+  return isApiError(caught)
+    ? caught.message
+    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
+}
+
 /** HTTP 错误载体：保留稳定 code 字段，同时满足 Error 抛出约定。 */
 class ApiHttpError extends Error implements ApiError {
   readonly code: string;

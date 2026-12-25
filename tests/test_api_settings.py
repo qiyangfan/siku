@@ -683,7 +683,7 @@ class TestSearchProviderReload:
             def __init__(self, **kwargs: Any) -> None:
                 calls.append(kwargs)
 
-        monkeypatch.setattr("siku.api.app.HttpxLlmProvider", RecordingProvider)
+        monkeypatch.setattr("siku.model_supply.HttpxLlmProvider", RecordingProvider)
         save_config(
             ModelSupplyConfig(llm=ChannelValues(base_url="http://old.example/v1", model="old-m"))
         )

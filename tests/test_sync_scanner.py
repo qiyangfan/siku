@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from siku.hashing import sha256_of
 from siku.sync.registry import SyncEntry, SyncRegistry, SyncSource
-from siku.sync.scanner import plan_source, sha256_of
+from siku.sync.scanner import plan_source
 
 WHITELIST = {".md"}
 

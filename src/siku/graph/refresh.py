@@ -15,10 +15,9 @@ from pathlib import Path
 from siku.graph.cache import ExtractionCache
 from siku.graph.extractor import LlmGraphExtractor
 from siku.graph.models import GraphExtractor
-from siku.graph.providers import DEFAULT_API_KEY_ENV, HttpxLlmProvider
 from siku.graph.service import GraphBuildResult, build_graph, load_chunks
 from siku.graph.store import cache_file_path, graph_file_paths
-from siku.model_supply import ChannelValues, resolve_llm_channel
+from siku.model_supply import ChannelValues, build_llm_provider, resolve_llm_channel
 from siku.retrieve.errors import ModelNotAvailableError
 
 logger = logging.getLogger(__name__)
@@ -29,13 +28,7 @@ def llm_extractor_factory(llm_supply: ChannelValues | None = None) -> Callable[[
 
     def factory() -> GraphExtractor:
         channel = resolve_llm_channel(llm_supply)
-        provider = HttpxLlmProvider(
-            base_url=channel.base_url,
-            model_id=channel.model,
-            api_key=channel.api_key.get_secret_value() if channel.api_key else None,
-            api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
-            protocol=channel.protocol,
-        )
+        provider = build_llm_provider(channel)
         return LlmGraphExtractor(provider=provider)
 
     return factory

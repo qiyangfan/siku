@@ -19,6 +19,7 @@ from mcp.types import CallToolResult, TextContent
 from tests.test_api_reading import seed_small_graph, write_note
 from tests.test_entity_join import build_join_library, seed_join_graph
 
+from siku.cli.core import WRITE_LOCK_TIMEOUT_SECS
 from siku.graph.errors import (
     LlmAuthError,
     LlmConnectionError,
@@ -507,7 +508,7 @@ class TestWriteMutex:
                 )
             elapsed = time.monotonic() - started
             assert excinfo.value.code == "library_job_busy"
-            assert elapsed >= mcp_server._MCP_WRITE_LOCK_TIMEOUT_SECS * 0.9
+            assert elapsed >= WRITE_LOCK_TIMEOUT_SECS * 0.9
         finally:
             release.write_text("1", encoding="utf-8")
             proc.join(timeout=15)

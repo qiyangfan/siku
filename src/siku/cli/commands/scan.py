@@ -10,7 +10,7 @@ from typing import Annotated
 import typer
 
 from siku.api.messages import (
-    retrieval_error_message as _retrieval_error_message,
+    retrieval_error_message,
 )
 from siku.cli.app import (
     DEFAULT_DATA_DIR,
@@ -22,13 +22,13 @@ from siku.cli.app import (
     app,
 )
 from siku.cli.core import (
+    cli_write_guard,
     close_quietly,
     embedding_cli_values,
     embedding_component,
     fail,
-    library_write_guard,
 )
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.graph.refresh import (
     llm_extractor_factory,
     maybe_refresh_graph,
@@ -114,7 +114,7 @@ def scan(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     observer = _CliScanObserver()
     label = f"开始扫描 {len(enabled_sources)} 个来源目录"
@@ -124,7 +124,7 @@ def scan(
     report: IndexReport | None = None
     scan_completed = False
     try:
-        with library_write_guard(vault, data_dir):
+        with cli_write_guard(vault, data_dir):
             service.run_scan_cycle(full=full, observer=observer)
             scan_completed = True
             if observer.had_changes and not observer.had_failures:
@@ -140,7 +140,7 @@ def scan(
         # 用户面退出由 fail 完成，不能被通用分支吞掉后二次报错。
         raise
     except Exception as exc:
-        detail = _retrieval_error_message(exc) if isinstance(exc, RetrievalError) else str(exc)
+        detail = retrieval_error_message(exc) if isinstance(exc, RetrievalError) else str(exc)
         if scan_completed:
             fail(f"扫描已完成，但索引同步失败: {detail}", exc)
         fail(f"扫描执行失败: {exc}", exc)
@@ -226,11 +226,11 @@ def remove(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     observer = _CliScanObserver()
     try:
-        with library_write_guard(vault, data_dir):
+        with cli_write_guard(vault, data_dir):
             completed = service.run_removal(source_id, observer)
     except SourceNotFoundError as exc:
         fail(f"目标资料不存在：{source_id}（可能已被移除；可在资料库清单核对 source_id）。", exc)

@@ -9,18 +9,24 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from siku.api.messages import ingest_error_message, map_domain_error
-from siku.api.models import LibraryJobItemResponse, LibraryJobResponse
+from siku.api.models import (
+    ItemStatus,
+    JobKind,
+    JobPhase,
+    JobState,
+    LibraryJobItemResponse,
+    LibraryJobResponse,
+)
 from siku.graph.refresh import GraphRefreshOutcome
 from siku.ingest import IngestError, IngestReport
 from siku.retrieve.models import IndexReport
@@ -29,15 +35,28 @@ from siku.sync.registry import SyncRegistry
 from siku.sync.removal import ensure_library_writable
 from siku.sync.scanner import SourcePlan
 from siku.sync.service import (
+    STAGING_ROOT as STAGING_ROOT_SYNC,
+)
+from siku.sync.service import (
     ScanObserver,
     ScanOpResult,
+)
+from siku.sync.service import (
+    discard_staged as _discard_staged,
 )
 
 logger = logging.getLogger(__name__)
 
 # 上传暂存根目录；按内容哈希分目录，使同内容同名文件得到同一路径并可幂等跳过。
-# 残留文件位于系统临时目录，可安全忽略。
-STAGING_ROOT = Path(tempfile.gettempdir()) / "siku-uploads"
+# 残留文件位于系统临时目录，可安全忽略。与同步扫描的 STAGING_ROOT 共用同一目录。
+STAGING_ROOT = STAGING_ROOT_SYNC
+
+
+def discard_staged(path: Path) -> None:
+    """上传暂存的用毕即删；委托同步层的逐级清空实现（同目录约定）。"""
+    _discard_staged(path)
+
+
 _STAGE_IO_CHUNK = 1024 * 1024
 
 
@@ -65,15 +84,6 @@ def stage_upload(filename: str, stream: BinaryIO) -> Path:
     return target
 
 
-def discard_staged(path: Path) -> None:
-    """用毕即删暂存文件；内容哈希目录仅在空时移除（尽力而为）。"""
-    try:
-        path.unlink(missing_ok=True)
-        path.parent.rmdir()
-    except OSError:
-        logger.debug("staged cleanup skipped: path=%s", path)
-
-
 IndexRunner = Callable[[bool], IndexReport]
 # 图谱自动维护执行体：返回执行或跳过结果及通知。
 GraphRefreshRunner = Callable[[], GraphRefreshOutcome]
@@ -85,10 +95,6 @@ PurgeRunner = Callable[[ScanObserver], int]
 RemoveRunner = Callable[[str, ScanObserver], bool]
 # 调度线程的槽外检测提供者
 PlanProvider = Callable[[bool], list[SourcePlan]]
-JobKind = Literal["ingest", "rebuild", "scan", "purge", "remove"]
-JobState = Literal["running", "succeeded", "failed", "cancelled"]
-JobPhase = Literal["scanning", "ingesting", "purging", "indexing"]
-ItemStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
 
 
 @dataclass(frozen=True)

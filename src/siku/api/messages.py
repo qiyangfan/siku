@@ -31,6 +31,7 @@ from siku.graph.errors import (
     LlmProviderError,
     LlmRateLimitError,
 )
+from siku.graph.providers import DEFAULT_API_KEY_ENV
 from siku.ingest import (
     ConverterUnavailableIngestError,
     CorruptDocumentIngestError,
@@ -696,7 +697,7 @@ def map_read_error(exc: Exception, *, api_key_env: str) -> ErrorMapping:
 
 
 def retrieval_error_message(exc: RetrievalError) -> str:
-    return map_domain_error(exc, api_key_env="SIKU_LLM_API_KEY").message
+    return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV).message
 
 
 def graph_error_message(exc: GraphError, api_key_env: str) -> str:
@@ -704,4 +705,4 @@ def graph_error_message(exc: GraphError, api_key_env: str) -> str:
 
 
 def ingest_error_message(exc: IngestError) -> str:
-    return map_domain_error(exc, api_key_env="SIKU_LLM_API_KEY").message
+    return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV).message

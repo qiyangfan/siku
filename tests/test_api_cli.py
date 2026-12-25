@@ -136,7 +136,7 @@ def test_serve_passes_shared_llm_configuration_to_api(
 
 
 def test_cli_llm_options_reach_provider_and_summary_identity(
-    monkeypatch: object,
+    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     provider_calls: list[dict[str, str]] = []
@@ -162,19 +162,15 @@ def test_cli_llm_options_reach_provider_and_summary_identity(
         },
     )()
 
-    monkeypatch.setattr("siku.cli.commands.graph.HttpxLlmProvider", FakeProvider)  # type: ignore[attr-defined]
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "siku.cli.commands.graph.LlmGraphExtractor", lambda **_kwargs: extractor
-    )
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "siku.cli.commands.graph.CommunitySummarizer", lambda **_kwargs: summarizer
-    )
+    monkeypatch.setattr("siku.model_supply.HttpxLlmProvider", FakeProvider)
+    monkeypatch.setattr("siku.cli.commands.graph.LlmGraphExtractor", lambda **_kwargs: extractor)
+    monkeypatch.setattr("siku.cli.commands.graph.CommunitySummarizer", lambda **_kwargs: summarizer)
 
     def build(*_args: object, **kwargs: object) -> GraphBuildResult:
         build_calls.append(kwargs)
         return graph_result()
 
-    monkeypatch.setattr("siku.cli.commands.graph.build_graph", build)  # type: ignore[attr-defined]
+    monkeypatch.setattr("siku.cli.commands.graph.build_graph", build)
     graph = runner.invoke(
         app,
         [
@@ -198,14 +194,14 @@ def test_cli_llm_options_reach_provider_and_summary_identity(
     assert summary_identity.model_id == "muniu-alias"
 
 
-def test_graph_api_and_cli_json_fields_are_identical(monkeypatch: object, tmp_path: Path) -> None:
+def test_graph_api_and_cli_json_fields_are_identical(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     result = graph_result()
     extractor = FakeGraphExtractor(model_id="custom-model")
-    monkeypatch.setattr("siku.cli.commands.graph.HttpxLlmProvider", lambda **_kwargs: object())  # type: ignore[attr-defined]
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "siku.cli.commands.graph.LlmGraphExtractor", lambda **_kwargs: extractor
-    )
-    monkeypatch.setattr("siku.cli.commands.graph.build_graph", lambda *_args, **_kwargs: result)  # type: ignore[attr-defined]
+    monkeypatch.setattr("siku.model_supply.HttpxLlmProvider", lambda **_kwargs: object())
+    monkeypatch.setattr("siku.cli.commands.graph.LlmGraphExtractor", lambda **_kwargs: extractor)
+    monkeypatch.setattr("siku.cli.commands.graph.build_graph", lambda *_args, **_kwargs: result)
     cli_result = runner.invoke(
         app,
         [
@@ -232,7 +228,7 @@ def test_graph_api_and_cli_json_fields_are_identical(monkeypatch: object, tmp_pa
     assert set(json.loads(cli_result.output)) == set(api_result.json())
 
 
-def test_wiki_cli_accepts_llm_options(monkeypatch: object, tmp_path: Path) -> None:
+def test_wiki_cli_accepts_llm_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     provider_calls: list[dict[str, str]] = []
 
     class FakeProvider:
@@ -253,11 +249,9 @@ def test_wiki_cli_accepts_llm_options(monkeypatch: object, tmp_path: Path) -> No
             "close": lambda self: None,
         },
     )()
-    monkeypatch.setattr("siku.cli.commands.graph.HttpxLlmProvider", FakeProvider)  # type: ignore[attr-defined]
-    monkeypatch.setattr(  # type: ignore[attr-defined]
-        "siku.cli.commands.graph.CommunitySummarizer", lambda **_kwargs: summarizer
-    )
-    monkeypatch.setattr(  # type: ignore[attr-defined]
+    monkeypatch.setattr("siku.model_supply.HttpxLlmProvider", FakeProvider)
+    monkeypatch.setattr("siku.cli.commands.graph.CommunitySummarizer", lambda **_kwargs: summarizer)
+    monkeypatch.setattr(
         "siku.cli.commands.graph.generate_wiki", lambda *_args: WikiResult(0, 0, 0, True)
     )
     result = runner.invoke(
@@ -280,6 +274,9 @@ def test_wiki_cli_accepts_llm_options(monkeypatch: object, tmp_path: Path) -> No
         "api_key_env": "SIKU_LLM_API_KEY",
         "api_key": None,
         "protocol": "openai-chat",
+        # build_llm_provider 统一装配：显式传递超时与 transport 缺省
+        "timeout_seconds": 60.0,
+        "transport": None,
     }
 
     result = runner.invoke(

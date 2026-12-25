@@ -17,11 +17,12 @@ import {
 } from "@mantine/core";
 import {
   buildGraph,
+  connectionFallback,
   getGraphNeighbors,
   getGraphOverview,
   getGraphStats,
+  isApiError,
   searchGraphEntities,
-  type ApiError,
   type GraphEdge,
   type GraphNode,
   type GraphStats,
@@ -34,23 +35,6 @@ const OVERVIEW_LIMIT = 200;
 const NEIGHBOR_LIMIT = 50;
 const SEARCH_LIMIT = 20;
 const NEIGHBOR_DEPTH = 1;
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
 
 type GraphModel = {
   nodes: GraphNode[];

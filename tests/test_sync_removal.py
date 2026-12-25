@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from tests.document_fixtures import make_text_pdf
 from tests.fakes import FakeEmbeddingProvider
 
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.graph.errors import GraphArtifactsMissingError
 from siku.ingest import ingest_path
 from siku.retrieve.indexer import database_path, sync_index, vectors_dir_path
@@ -72,7 +72,7 @@ def make_service(tmp_path: Path) -> tuple[SyncService, SyncRegistry, Path, Path]
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     return service, registry, vault, data_dir
 
@@ -664,7 +664,7 @@ def test_removal_works_with_relative_vault_path(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     external = tmp_path / "external"
     source_id = ingest_manual(vault, external, "a.md", b"# A")

@@ -307,7 +307,6 @@ def _register_library_remove(
             removal_eligibility(
                 sync_registry,
                 vault,
-                data_dir,
                 request.source_id,
             )
         except SourceNotFoundError:

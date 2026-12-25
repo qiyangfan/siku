@@ -4,6 +4,7 @@ import { Alert, Button, Group, Loader, SimpleGrid, Stack } from "@mantine/core";
 import {
   addLibrarySource,
   cancelLibraryJob,
+  connectionFallback,
   getLibrary,
   getLibraryJob,
   getLibrarySources,
@@ -15,11 +16,10 @@ import {
   removeLibrarySource,
   scanLibrarySources,
   setLibrarySourceEnabled,
-  updateScanSettings,
-  type ApiError,
   type LibraryJob,
   type LibrarySource,
   type LibrarySyncSource,
+  updateScanSettings,
 } from "./api";
 import {
   LibraryConfirmModals,
@@ -35,23 +35,6 @@ const POLL_INTERVAL_MS = 500;
 // 直接支持范围，选择阶段就引导转换，而不是提交后报错
 const ACCEPTED_SUFFIXES =
   ".pdf,.docx,.pptx,.xlsx,.xlsm,.epub,.html,.htm,.md,.markdown";
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
 
 function jobOutcome(
   job: LibraryJob,

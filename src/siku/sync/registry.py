@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 DEFAULT_SCAN_INTERVAL_SECS = 300
@@ -82,13 +83,31 @@ class SyncEntry:
     mtime_ns: int
     state: str
 
+    @classmethod
+    def from_row(cls, row: tuple[Any, ...]) -> SyncEntry:
+        """按 SELECT 列序（dir_id..state）从一行构建条目；行映射单点。"""
+        return cls(
+            dir_id=row[0],
+            upstream_path=row[1],
+            doc_source_id=row[2],
+            content_hash=row[3],
+            size=row[4],
+            mtime_ns=row[5],
+            state=row[6],
+        )
+
+
+# tombstone reason 的可自动清理子集：排除 user_removed（用户显式移除不可自动清理）。
+AUTO_CLEANABLE_REASONS = ("missing", "superseded")
+
 
 @dataclass(frozen=True)
 class SyncTombstone:
     """一条「已标记待清理」的记忆。
 
     ``reason``：``superseded``（被新版本替代，文件在 vault/superseded/ 检疫）/
-    ``missing``（上游消失，文件仍在 attachments/notes 原位）。
+    ``missing``（上游消失，文件仍在 attachments/notes 原位）/
+    ``user_removed``（用户显式移除）。
     """
 
     doc_source_id: str
@@ -224,18 +243,7 @@ class SyncRegistry:
                 " state FROM sync_entries WHERE dir_id = ?",
                 (dir_id,),
             ).fetchall()
-        return {
-            row[1]: SyncEntry(
-                dir_id=row[0],
-                upstream_path=row[1],
-                doc_source_id=row[2],
-                content_hash=row[3],
-                size=row[4],
-                mtime_ns=row[5],
-                state=row[6],
-            )
-            for row in rows
-        }
+        return {row[1]: SyncEntry.from_row(row) for row in rows}
 
     def all_entries(self) -> list[SyncEntry]:
         with self._transaction() as connection:
@@ -243,18 +251,7 @@ class SyncRegistry:
                 "SELECT dir_id, upstream_path, doc_source_id, content_hash, size, mtime_ns,"
                 " state FROM sync_entries"
             ).fetchall()
-        return [
-            SyncEntry(
-                dir_id=row[0],
-                upstream_path=row[1],
-                doc_source_id=row[2],
-                content_hash=row[3],
-                size=row[4],
-                mtime_ns=row[5],
-                state=row[6],
-            )
-            for row in rows
-        ]
+        return [SyncEntry.from_row(row) for row in rows]
 
     def upsert_entry(self, entry: SyncEntry) -> None:
         with self._transaction() as connection:
@@ -281,13 +278,6 @@ class SyncRegistry:
             connection.execute(
                 "UPDATE sync_entries SET upstream_path = ? WHERE dir_id = ? AND upstream_path = ?",
                 (new_path, dir_id, old_path),
-            )
-
-    def remove_entry(self, dir_id: str, upstream_path: str) -> None:
-        with self._transaction() as connection:
-            connection.execute(
-                "DELETE FROM sync_entries WHERE dir_id = ? AND upstream_path = ?",
-                (dir_id, upstream_path),
             )
 
     def remove_entries_for_doc(self, doc_source_id: str) -> None:

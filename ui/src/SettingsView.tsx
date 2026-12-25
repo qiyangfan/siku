@@ -13,15 +13,16 @@ import {
   TextInput,
 } from "@mantine/core";
 import {
+  connectionFallback,
   getSettings,
+  isApiError,
   testChannel,
-  updateSettings,
-  type ApiError,
   type ChannelName,
   type ChannelSettingsPayload,
   type ChannelSettingsView,
   type SettingsResponse,
   type SettingsTestPayload,
+  updateSettings,
 } from "./api";
 
 type KeyMode = "direct" | "env";
@@ -67,6 +68,8 @@ type ChannelTestState =
   { kind: "loading" } | { kind: "done"; ok: boolean; message: string } | null;
 
 // 厂商预设（UI 层静态表）；api_key_env 为 null 表示本地端点无凭证。
+const OLLAMA_BASE_URL = "http://127.0.0.1:11434/v1";
+
 type VendorPreset = {
   id: string;
   label: string;
@@ -209,7 +212,7 @@ const LLM_PRESETS: VendorPreset[] = [
   {
     id: "ollama",
     label: "Ollama 本地",
-    base_url: "http://127.0.0.1:11434/v1",
+    base_url: OLLAMA_BASE_URL,
     model: "qwen3:8b",
     api_key_env: null,
     protocol: "openai-chat",
@@ -252,7 +255,7 @@ const EMBEDDING_PRESETS: VendorPreset[] = [
   {
     id: "ollama-embedding",
     label: "Ollama 本地",
-    base_url: "http://127.0.0.1:11434/v1",
+    base_url: OLLAMA_BASE_URL,
     model: "bge-m3",
     api_key_env: null,
     protocol: null,
@@ -328,17 +331,6 @@ function keyModeFrom(view: ChannelSettingsView): KeyMode {
     return "direct";
   }
   return view.api_key_env ? "env" : "direct";
-}
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
 }
 
 function formFrom(view: ChannelSettingsView): ChannelForm {
@@ -583,11 +575,7 @@ export function SettingsView({
       if (isApiError(caught)) {
         setLoadErrorCode(caught.code);
       }
-      setLoadError(
-        isApiError(caught)
-          ? caught.message
-          : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。",
-      );
+      setLoadError(connectionFallback(caught));
     }
   }, [applySettings]);
 
@@ -676,11 +664,7 @@ export function SettingsView({
       );
       onSaved?.(response);
     } catch (caught: unknown) {
-      setSaveError(
-        isApiError(caught)
-          ? caught.message
-          : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。",
-      );
+      setSaveError(connectionFallback(caught));
     } finally {
       setSaveState("idle");
     }
@@ -721,9 +705,7 @@ export function SettingsView({
         [channel]: {
           kind: "done",
           ok: false,
-          message: isApiError(caught)
-            ? caught.message
-            : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。",
+          message: connectionFallback(caught),
         },
       }));
     }
@@ -918,7 +900,7 @@ export function SettingsView({
                   onChange={(event) =>
                     setField(key, "base_url", event.target.value)
                   }
-                  placeholder="http://127.0.0.1:11434/v1"
+                  placeholder={OLLAMA_BASE_URL}
                   autoComplete="off"
                   spellCheck={false}
                 />

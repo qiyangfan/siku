@@ -1,32 +1,15 @@
 import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  connectionFallback,
   getNote,
   getNotes,
-  type ApiError,
   type NoteDetail,
   type NotesPage,
 } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
 
 const PAGE_SIZE = 20;
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
 
 export function BrowseView() {
   const [page, setPage] = useState<NotesPage | null>(null);

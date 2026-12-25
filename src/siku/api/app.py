@@ -25,6 +25,7 @@ from siku.api.http_help import (
     _WRITE_LOCK_TIMEOUT_SECS,
     _close_if_supported,
     _error_response,
+    _log_and_map,
 )
 from siku.api.library import IndexRunner, LibraryJobManager, SyncScheduler
 from siku.api.library_view import AttachmentDigestCache
@@ -62,7 +63,7 @@ from siku.api.settings import (
     probe_channel,
     resolve_probe_target,
 )
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.graph.extractor import LlmGraphExtractor
 from siku.graph.models import GraphExtractor
 from siku.graph.providers import (
@@ -80,6 +81,7 @@ from siku.model_supply import (
     ChannelValues,
     ModelSupplyConfig,
     build_embedding_provider,
+    build_llm_provider,
     build_reranker_provider,
     llm_env_fallback_channel,
     load_config,
@@ -179,13 +181,7 @@ def _llm_provider_factory(
 
     def factory() -> HttpxLlmProvider:
         channel = resolve_llm_channel(llm_supply)
-        return HttpxLlmProvider(
-            base_url=channel.base_url,
-            model_id=channel.model,
-            api_key=channel.api_key.get_secret_value() if channel.api_key else None,
-            api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
-            protocol=channel.protocol,
-        )
+        return build_llm_provider(channel)
 
     return factory
 
@@ -274,7 +270,7 @@ def create_app(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_handler,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
 
     def _scan_job_body(full: bool, plans: list[SourcePlan] | None, observer: ScanObserver) -> None:
@@ -432,11 +428,13 @@ def _register_notes_routes(application: FastAPI) -> None:
         try:
             notes, total = list_notes(application.state.vault, page, page_size)
         except Exception as exc:
-            logger.debug(
-                "API notes listing failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return _log_and_map(
+                logger,
+                "API notes listing",
+                exc,
+                api_key_env=application.state.api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=application.state.api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return NotesPageResponse(
             notes=[NoteSummaryResponse(**asdict(note)) for note in notes],
             total=total,
@@ -450,11 +448,13 @@ def _register_notes_routes(application: FastAPI) -> None:
         try:
             detail = read_note_detail(application.state.vault, source_id)
         except Exception as exc:
-            logger.debug(
-                "API note detail failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return _log_and_map(
+                logger,
+                "API note detail",
+                exc,
+                api_key_env=application.state.api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=application.state.api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return NoteDetailResponse(**asdict(detail))
 
 
@@ -471,16 +471,9 @@ def _register_ingest_route(application: FastAPI, *, sync_registry: SyncRegistry)
         except LibraryWriteBusyError:
             return _error_response(*_LIBRARY_BUSY_RESPONSE)
         except Exception as exc:
-            logger.debug(
-                "API ingest failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
+            return _log_and_map(
+                logger, "API ingest", exc, api_key_env=application.state.api_key_env
             )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return IngestResponse(
             created=report.created,
             updated=report.updated,
@@ -499,16 +492,9 @@ def _register_retrieval_routes(application: FastAPI) -> None:
             service = application.state.search_service_factory(application.state.data_dir)
             results = service.search(request.query, options)
         except Exception as exc:
-            logger.debug(
-                "API search failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
+            return _log_and_map(
+                logger, "API search", exc, api_key_env=application.state.api_key_env
             )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return SearchResponse(
             query=request.query,
             top_k=request.top_k,
@@ -534,13 +520,13 @@ def _register_retrieval_routes(application: FastAPI) -> None:
                 candidate_k=request.candidate_k,
             )
         except Exception as exc:
-            logger.debug(
-                "API ask failed: request_id=%s error_class=%s",
-                request_id,
-                type(exc).__name__,
+            return _log_and_map(
+                logger,
+                f"API ask request_id={request_id}",
+                exc,
+                api_key_env=application.state.api_key_env,
+                mapper=lambda e: map_ask_error(e, api_key_env=application.state.api_key_env),
             )
-            mapping = map_ask_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         finally:
             if provider is not None:
                 _close_if_supported(provider)
@@ -594,17 +580,13 @@ def _register_settings_read(
                 cli=cli_supply_layer,
             )
         except ModelNotAvailableError as exc:
-            logger.debug("API settings read failed: error_class=%s", type(exc).__name__)
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
+            return _log_and_map(
+                logger, "API settings read", exc, api_key_env=application.state.api_key_env
             )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         except Exception as exc:
-            logger.debug("API settings read failed: error_class=%s", type(exc).__name__)
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
+            return _log_and_map(
+                logger, "API settings read", exc, api_key_env=application.state.api_key_env
             )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return view
 
 
@@ -639,12 +621,10 @@ def _register_settings_write(
         except SettingsValidationError as exc:
             return _error_response(422, "invalid_settings", str(exc))
         except Exception as exc:
-            logger.debug("API settings write failed: error_class=%s", type(exc).__name__)
             # 文件层错误、协议越界与文件不可读分别映射为各自的领域错误。
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
+            return _log_and_map(
+                logger, "API settings write", exc, api_key_env=application.state.api_key_env
             )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         cache = application.state.search_supply_cache
         if cache is not None:
             cache.invalidate()
@@ -659,11 +639,11 @@ def _register_settings_write(
             )
         except ModelNotAvailableError as exc:
             # 保存已成功；视图失败时仍返回成功事实、重建告警和设置读取面的错误映射。
-            logger.debug(
-                "API settings write succeeded, view degraded: error_class=%s", type(exc).__name__
-            )
             mapping = map_domain_error(
                 exc, api_key_env=application.state.api_key_env, surface="http"
+            )
+            logger.debug(
+                "API settings write succeeded, view degraded: error_class=%s", type(exc).__name__
             )
             status_code, code, text = mapping.status_code, mapping.code, mapping.message
             facts = ["本次提交的配置已写入本机配置文件（免重启生效）"]
@@ -700,9 +680,13 @@ def _register_settings_test(application: FastAPI) -> None:
         except SettingsValidationError as exc:
             return _error_response(422, "invalid_settings", str(exc))
         except Exception as exc:
-            logger.debug("API settings test failed: error_class=%s", type(exc).__name__)
-            mapping = map_probe_error(exc, request.channel, protocol)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
+            return _log_and_map(
+                logger,
+                "API settings test",
+                exc,
+                api_key_env=application.state.api_key_env,
+                mapper=lambda e: map_probe_error(e, request.channel, protocol),
+            )
         latency_ms = int((time.perf_counter() - started) * 1000)
         return SettingsTestResponse(ok=True, channel=request.channel, latency_ms=latency_ms)
 

@@ -128,17 +128,28 @@ def close_quietly(resource: object) -> None:
         close()
 
 
-# CLI 写入的锁等待上限；正常交接够用，真冲突时快速报忙。
-_CLI_WRITE_LOCK_TIMEOUT_SECS = 2.0
+# 各消费面写命令的锁等待上限：正常交接够用，真冲突时快速报忙。
+# CLI、MCP、HTTP 三面同值；忙文案与忙码分面定义，但语义同源。
+WRITE_LOCK_TIMEOUT_SECS = 2.0
 
 
 @contextmanager
 def library_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
-    """CLI 写命令的统一前置：跨进程写锁与中断移除的恢复。"""
+    """写命令的统一前置：跨进程写锁与中断移除的恢复；忙时抛 LibraryWriteBusyError。
+
+    CLI 面经 :func:`cli_write_guard` 把忙转成退出；MCP 面捕获后转 McpToolError。
+    """
+    with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+        if data_dir is not None:
+            ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        yield
+
+
+@contextmanager
+def cli_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
+    """CLI 面守卫：忙时按 CLI 口径报错退出。"""
     try:
-        with library_write_lock(vault, timeout=_CLI_WRITE_LOCK_TIMEOUT_SECS):
-            if data_dir is not None:
-                ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        with library_write_guard(vault, data_dir):
             yield
     except LibraryWriteBusyError as exc:
         fail("另一个 siku 进程正在写入该资料库，请等待其完成后再重试本命令。", exc)

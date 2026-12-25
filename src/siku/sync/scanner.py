@@ -9,11 +9,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from siku.hashing import sha256_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -74,14 +75,6 @@ class SourcePlan:
     def has_work(self) -> bool:
         actions = self.actions
         return bool(actions.ingests or actions.renames or actions.relinks or actions.vanished)
-
-
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def iter_regular_files(root: Path) -> tuple[list[Path], str | None]:

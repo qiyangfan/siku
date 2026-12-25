@@ -6,8 +6,11 @@ import json
 from dataclasses import dataclass
 from typing import Protocol
 
+from siku.graph.parsing import strip_code_fence
 from siku.qa.errors import AnswerOutputError
 from siku.qa.models import (
+    ANSWER_DEFAULT_CANDIDATE_K,
+    ANSWER_DEFAULT_TOP_K,
     MAX_CANDIDATE_K,
     MAX_QUESTION_CHARS,
     MAX_TOP_K,
@@ -66,8 +69,8 @@ class AnswerService:
         self,
         question: str,
         *,
-        top_k: int = 6,
-        candidate_k: int = 30,
+        top_k: int = ANSWER_DEFAULT_TOP_K,
+        candidate_k: int = ANSWER_DEFAULT_CANDIDATE_K,
     ) -> AskResult:
         normalized_question = question.strip()
         self._validate_request(normalized_question, top_k, candidate_k)
@@ -130,7 +133,8 @@ class AnswerService:
         citations: tuple[AnswerCitation, ...],
     ) -> _ParsedAnswer:
         try:
-            data = json.loads(raw)
+            # 与图谱抽取同口径：剥掉部分模型无视指令附带的代码围栏后再解析
+            data = json.loads(strip_code_fence(raw))
         except (json.JSONDecodeError, TypeError) as exc:
             raise AnswerOutputError("Answer provider returned invalid JSON") from exc
         if not isinstance(data, dict):

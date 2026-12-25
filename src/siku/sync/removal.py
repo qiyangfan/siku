@@ -67,9 +67,7 @@ def invalidate_derived_snapshots(data_dir: Path) -> None:
     logger.info("derived graph/wiki snapshots invalidated")
 
 
-def removal_eligibility(
-    registry: SyncRegistry, vault: Path, data_dir: Path, source_id: str
-) -> Path | None:
+def removal_eligibility(registry: SyncRegistry, vault: Path, source_id: str) -> Path | None:
     """判定来源是否可走手动移除；返回承载文件定位的 vault（调用方复用）。
 
     - 无登记、无受管文件、无标记 → ``SourceNotFoundError``
@@ -89,5 +87,4 @@ def removal_eligibility(
     has_files = bool(_doc_files(vault, source_id) or _quarantine_files(vault, source_id))
     if not has_marker and not has_files:
         raise SourceNotFoundError(f"No library source with id {source_id}")
-    del data_dir
     return vault

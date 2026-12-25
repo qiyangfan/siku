@@ -16,7 +16,12 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 from siku import model_supply
-from siku.api.messages import ErrorMapping, map_domain_error, protocol_error_mapping
+from siku.api.messages import (
+    _CHANNEL_LABELS,
+    ErrorMapping,
+    map_domain_error,
+    protocol_error_mapping,
+)
 from siku.api.models import (
     AskReadinessView,
     ChannelSettingsView,
@@ -37,7 +42,6 @@ from siku.graph.providers import (
     LLM_PROTOCOLS,
     PROTOCOL_ANTHROPIC,
     PROTOCOL_OPENAI_CHAT,
-    HttpxLlmProvider,
 )
 from siku.model_supply import (
     LLM_FALLBACK_VENDOR,
@@ -48,6 +52,7 @@ from siku.model_supply import (
     RerankEnvSettings,
     ResolvedChannel,
     ask_readiness,
+    build_llm_provider,
     resolve_embedding_channel,
     resolve_llm_channel,
     resolve_rerank_channel,
@@ -74,8 +79,6 @@ _ENV_SETTINGS: dict[str, type[BaseSettings]] = {
     "embedding": EmbeddingEnvSettings,
     "rerank": RerankEnvSettings,
 }
-
-_CHANNEL_LABELS: dict[str, str] = {"llm": "LLM", "embedding": "embedding", "rerank": "rerank"}
 
 # 与 ChannelValues 对齐的五个可配置字段
 _SETTING_FIELDS: tuple[str, str, str, str, str] = (
@@ -338,14 +341,16 @@ def _probe_llm(
     protocol: str,
 ) -> None:
     """llm 通道最小探测：按当前协议发起一次固定短语调用。"""
-    provider = HttpxLlmProvider(
-        base_url=base_url,
-        model_id=model,
-        api_key=api_key,
-        api_key_env=api_key_env,
+    provider = build_llm_provider(
+        ResolvedChannel(
+            base_url=base_url,
+            model=model,
+            api_key=SecretStr(api_key) if api_key else None,
+            api_key_env=api_key_env,
+            protocol=protocol,
+        ),
         timeout_seconds=_PROBE_TIMEOUT_SECONDS,
         transport=transport,
-        protocol=protocol,
     )
     try:
         provider.complete(_PROBE_TEXT, _PROBE_TEXT)
@@ -526,4 +531,4 @@ def map_probe_error(exc: Exception, channel: str, protocol: str | None = None) -
     for exc_type, mapper in _PROBE_ERROR_MAPPERS:
         if isinstance(exc, exc_type):
             return mapper(exc, label, protocol)
-    return map_domain_error(exc, api_key_env="SIKU_LLM_API_KEY", surface="http")
+    return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV, surface="http")

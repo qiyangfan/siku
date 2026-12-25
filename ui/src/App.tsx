@@ -31,17 +31,19 @@ import {
 } from "@mantine/core";
 import {
   askQuestion,
-  type ApiError,
-  type AskReadiness,
-  type AskResponse,
   checkHealth,
   getNote,
   getNotes,
   getSettings,
   getWikiEntries,
   getWikiEntry,
+  isApiError,
+  type ApiError,
+  type AskReadiness,
+  type AskResponse,
   type NotesPage,
   type WikiEntries,
+  connectionFallback,
 } from "./api";
 import { BrowseView } from "./BrowseView";
 import { GraphView } from "./GraphView";
@@ -122,17 +124,6 @@ function normalizeReadiness(value: unknown): AskReadiness | null {
     return null;
   }
   return { ready: candidate.ready, missing: candidate.missing };
-}
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
 }
 
 // 一次推荐加载的结果：建议列表 + 列表需呈现的状态；null 表示已被更新的加载作废。
@@ -402,8 +393,7 @@ function App() {
           ? caught
           : {
               code: "connection_error",
-              message:
-                "无法连接本地服务，请确认 siku serve --with-ui 正在运行。",
+              message: connectionFallback(caught),
             },
       );
       setAskState("error");

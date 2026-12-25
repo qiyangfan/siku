@@ -16,7 +16,7 @@ from siku.extractors.models import (
 )
 from siku.extractors.pdf import PdfExtractor
 from siku.extractors.powerpoint import PowerPointExtractor
-from siku.extractors.registry import extractor_registry, legacy_office_target
+from siku.extractors.registry import extractor_registry, legacy_office_target, suffix_whitelist
 from siku.extractors.word import WordExtractor
 
 __all__ = [
@@ -37,4 +37,5 @@ __all__ = [
     "WordExtractor",
     "extractor_registry",
     "legacy_office_target",
+    "suffix_whitelist",
 ]

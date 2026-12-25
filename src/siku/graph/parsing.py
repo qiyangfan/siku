@@ -45,7 +45,7 @@ def parse_extraction(content: str, *, chunk_id: str) -> GraphExtraction:
 
 
 def _load_json(content: str, chunk_id: str) -> dict[str, Any]:
-    text = _strip_code_fence(content)
+    text = strip_code_fence(content)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -57,7 +57,7 @@ def _load_json(content: str, chunk_id: str) -> dict[str, Any]:
     return data
 
 
-def _strip_code_fence(content: str) -> str:
+def strip_code_fence(content: str) -> str:
     """剥掉部分模型附带的 Markdown 代码围栏（多行与单行形态），其余原样保留。"""
     text = content.strip()
     if text.startswith("```"):

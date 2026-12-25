@@ -13,7 +13,7 @@ import os
 import re
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
@@ -76,14 +76,6 @@ class StagedCopy:
     mtime_ns: int
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def stage_file(
     source_path: Path,
     *,
@@ -133,6 +125,11 @@ def source_id_of_artifact(artifact_path: Path) -> str | None:
     return match.group(1) if match else None
 
 
+def artifact_basename(artifact_path: Path) -> str:
+    """附件/投影文件名剥离 source_id 后缀后的原始文件名（命名约定的唯一解释点）。"""
+    return _SOURCE_ID_SUFFIX.sub("", artifact_path.stem) + artifact_path.suffix
+
+
 class SyncService:
     """扫描与清理的执行体：持登记表与 vault，向观察者逐动作回报。"""
 
@@ -180,9 +177,6 @@ class SyncService:
             ):
                 return True
         return False
-
-    def has_pending_work(self, plans: list[SourcePlan]) -> bool:
-        return any(plan.has_work for plan in plans)
 
     def execute_cycle(self, plans: list[SourcePlan], observer: ScanObserver) -> None:
         """在任务槽内执行计划；先补移中断的检疫移位，并丢弃陈旧计划。
@@ -329,15 +323,7 @@ class SyncService:
             if entry is None:
                 continue
             self._registry.upsert_entry(
-                SyncEntry(
-                    dir_id=entry.dir_id,
-                    upstream_path=entry.upstream_path,
-                    doc_source_id=entry.doc_source_id,
-                    content_hash=digest,
-                    size=size,
-                    mtime_ns=mtime_ns,
-                    state=entry.state,
-                )
+                replace(entry, content_hash=digest, size=size, mtime_ns=mtime_ns)
             )
             observer.op_finished(
                 ScanOpResult(
@@ -533,22 +519,10 @@ class SyncService:
                     removed += 1
                 continue
             observer.op_started(source_id)
-            # 检疫文件与原位文件都在候选之列：tombstone 先于移位写入时可能两者并存
-            paths = [
-                *_quarantine_files(self._vault, source_id),
-                *_doc_files(self._vault, source_id),
-            ]
-            delete_failed = False
-            for path in paths:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    delete_failed = True
-                    logger.warning("purge unlink failed: path=%s", path)
-            rel_path = (
-                paths[0].relative_to(self._vault).as_posix()
-                if paths
-                else (tombstone.origin_path or source_id)
+            delete_failed, rel_path = _unlink_doc_files(
+                self._vault,
+                source_id,
+                fallback_rel_path=tombstone.origin_path or source_id,
             )
             if delete_failed:
                 observer.op_finished(
@@ -581,7 +555,7 @@ class SyncService:
         必须在持有同库写锁时调用。取消只在物理删除开始前生效：新增标记和未发布
         暂存产物会撤销，已有重试标记会保留。
         """
-        removal_eligibility(self._registry, self._vault, self._data_dir, source_id)
+        removal_eligibility(self._registry, self._vault, source_id)
         tombstone = self._registry.list_tombstones().get(source_id)
         marker_existed = tombstone is not None
         if observer.is_cancelled():
@@ -601,26 +575,9 @@ class SyncService:
         可重试的失败状态；绝不把半途状态报告为成功。
         """
         observer.op_started(source_id)
-        paths = [
-            *_quarantine_files(self._vault, source_id),
-            *_doc_files(self._vault, source_id),
-        ]
-        vault_root = self._vault.resolve()
-        delete_failed = False
-        rel_path = source_id
-        for path in paths:
-            try:
-                # 两侧都 resolve 后比较；vault 可能是相对路径，未解析时 is_relative_to 会误拒。
-                if path.is_symlink() or not path.resolve().is_relative_to(vault_root):
-                    logger.warning("refusing removal outside managed roots: %s", path)
-                    delete_failed = True
-                    continue
-                path.unlink(missing_ok=True)
-            except OSError:
-                delete_failed = True
-                logger.warning("removal unlink failed: path=%s", path)
-        if paths:
-            rel_path = paths[0].relative_to(self._vault).as_posix()
+        delete_failed, rel_path = _unlink_doc_files(
+            self._vault, source_id, fallback_rel_path=source_id
+        )
         if delete_failed:
             observer.op_finished(
                 ScanOpResult(
@@ -689,6 +646,40 @@ class SyncService:
         return None
 
 
+def _unlink_doc_files(
+    vault: Path,
+    doc_source_id: str,
+    *,
+    fallback_rel_path: str,
+) -> tuple[bool, str]:
+    """删除一个来源在检疫区与原位的全部文件，返回 (是否失败, 展示用相对路径)。
+
+    purge 与 user_removed 两条删除路径的唯一物理删除入口，保证防护口径一致：
+    符号链接或解析后越出 vault 的文件一律拒删并记失败，绝不允许误删 vault 外
+    文件。找不到候选文件时展示用路径取 ``fallback_rel_path``。
+    """
+    # 检疫文件与原位文件都在候选之列：tombstone 先于移位写入时可能两者并存
+    paths = [
+        *_quarantine_files(vault, doc_source_id),
+        *_doc_files(vault, doc_source_id),
+    ]
+    vault_root = vault.resolve()
+    delete_failed = False
+    for path in paths:
+        try:
+            # 两侧都 resolve 后比较；vault 可能是相对路径，未解析时 is_relative_to 会误拒。
+            if path.is_symlink() or not path.resolve().is_relative_to(vault_root):
+                logger.warning("refusing removal outside managed roots: %s", path)
+                delete_failed = True
+                continue
+            path.unlink(missing_ok=True)
+        except OSError:
+            delete_failed = True
+            logger.warning("doc unlink failed: path=%s", path)
+    rel_path = paths[0].relative_to(vault).as_posix() if paths else fallback_rel_path
+    return delete_failed, rel_path
+
+
 def _doc_files(vault: Path, doc_source_id: str) -> list[Path]:
     """文档在 attachments/ 与 notes/ 原位的文件（missing 与对账路径使用）。"""
     attachments = vault / "attachments"
@@ -715,24 +706,8 @@ def _quarantine_files(vault: Path, doc_source_id: str) -> list[Path]:
 
 
 def _relinked(entry: SyncEntry) -> SyncEntry:
-    return SyncEntry(
-        dir_id=entry.dir_id,
-        upstream_path=entry.upstream_path,
-        doc_source_id=entry.doc_source_id,
-        content_hash=entry.content_hash,
-        size=entry.size,
-        mtime_ns=entry.mtime_ns,
-        state="linked",
-    )
+    return replace(entry, state="linked")
 
 
 def _unlinked(entry: SyncEntry) -> SyncEntry:
-    return SyncEntry(
-        dir_id=entry.dir_id,
-        upstream_path=entry.upstream_path,
-        doc_source_id=entry.doc_source_id,
-        content_hash=entry.content_hash,
-        size=entry.size,
-        mtime_ns=entry.mtime_ns,
-        state="unlinked",
-    )
+    return replace(entry, state="unlinked")

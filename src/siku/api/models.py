@@ -7,7 +7,13 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 
-from siku.qa.models import MAX_CANDIDATE_K, MAX_QUESTION_CHARS, MAX_TOP_K
+from siku.qa.models import (
+    ANSWER_DEFAULT_CANDIDATE_K,
+    ANSWER_DEFAULT_TOP_K,
+    MAX_CANDIDATE_K,
+    MAX_QUESTION_CHARS,
+    MAX_TOP_K,
+)
 from siku.retrieve.models import SearchOptions
 
 
@@ -65,8 +71,8 @@ class SearchResponse(BaseModel):
 
 class AskRequest(BaseModel):
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
-    top_k: int = Field(default=6, ge=1, le=MAX_TOP_K)
-    candidate_k: int = Field(default=30, ge=1, le=MAX_CANDIDATE_K)
+    top_k: int = Field(default=ANSWER_DEFAULT_TOP_K, ge=1, le=MAX_TOP_K)
+    candidate_k: int = Field(default=ANSWER_DEFAULT_CANDIDATE_K, ge=1, le=MAX_CANDIDATE_K)
 
     @model_validator(mode="after")
     def validate_rank_limits(self) -> AskRequest:
@@ -270,10 +276,17 @@ class LibraryResponse(BaseModel):
     sources: list[LibrarySourceResponse]
 
 
+# 任务状态字面量：library 执行层与 HTTP 响应模型共用同一份定义
+JobKind = Literal["ingest", "rebuild", "scan", "purge", "remove"]
+JobState = Literal["running", "succeeded", "failed", "cancelled"]
+JobPhase = Literal["scanning", "ingesting", "purging", "indexing"]
+ItemStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
+
+
 class LibraryJobItemResponse(BaseModel):
     name: str
     path: str
-    status: Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
+    status: ItemStatus
     detail: str | None = None
 
 
@@ -281,9 +294,9 @@ class LibraryJobResponse(BaseModel):
     """资料库任务的进度快照。"""
 
     job_id: str
-    kind: Literal["ingest", "rebuild", "scan", "purge", "remove"]
-    state: Literal["running", "succeeded", "failed", "cancelled"]
-    phase: Literal["scanning", "ingesting", "purging", "indexing"]
+    kind: JobKind
+    state: JobState
+    phase: JobPhase
     total: int
     done: int
     failed: int

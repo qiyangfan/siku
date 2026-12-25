@@ -10,7 +10,7 @@ from typing import Annotated
 import typer
 
 from siku.api.messages import (
-    retrieval_error_message as _retrieval_error_message,
+    retrieval_error_message,
 )
 from siku.cli.app import (
     BASELINES_DIR,
@@ -85,7 +85,7 @@ def search(
         service = SearchService(data_dir, embedding, reranker)
         results = service.search(query, SearchOptions(top_k=top_k, candidate_k=candidate_k))
     except RetrievalError as exc:
-        fail(f"检索失败: {_retrieval_error_message(exc)}", exc)
+        fail(f"检索失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
             close_quietly(embedding)
@@ -116,19 +116,7 @@ def search(
 
 
 def _result_json(result: SearchResult) -> dict[str, object]:
-    """检索命中 → 稳定 JSON：citation 摊平，键序与既有契约一致。"""
-    return {
-        "chunk_id": result.chunk_id,
-        "source_name": result.citation.source_name,
-        "note_path": result.citation.note_path,
-        "source_hash": result.citation.source_hash,
-        "anchor": result.citation.anchor,
-        "text": result.text,
-        "bm25_score": result.bm25_score,
-        "vector_score": result.vector_score,
-        "hybrid_score": result.hybrid_score,
-        "rerank_score": result.rerank_score,
-    }
+    return result.to_payload()
 
 
 @app.command(name="evaluate-retrieval")
@@ -290,7 +278,7 @@ def _run_evaluation(
             baseline_saved=baseline_saved,
         )
     except RetrievalError as exc:
-        fail(f"评测失败: {_retrieval_error_message(exc)}", exc)
+        fail(f"评测失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
             close_quietly(embedding)

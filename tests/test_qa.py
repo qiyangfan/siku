@@ -114,6 +114,20 @@ def test_duplicate_citations_are_deduplicated_by_first_occurrence() -> None:
     assert [citation.citation_id for citation in response.citations] == ["C2", "C1"]
 
 
+def test_fenced_json_output_is_parsed_like_graph_extraction() -> None:
+    """部分模型无视指令附带代码围栏：与图谱抽取同口径剥掉后再解析。"""
+    raw = (
+        "```json\n"
+        + json.dumps({"answer": "答案", "citation_ids": ["C1"], "insufficient_evidence": False})
+        + "\n```"
+    )
+    provider = FakeAnswerProvider(raw)
+    response = AnswerService(FakeSearch([result()]), provider).ask("问题")
+
+    assert response.answer == "答案"
+    assert [citation.citation_id for citation in response.citations] == ["C1"]
+
+
 def test_empty_search_is_deterministic_and_does_not_call_provider() -> None:
     provider = FakeAnswerProvider("should not be called")
     response = AnswerService(FakeSearch([]), provider).ask("问题")

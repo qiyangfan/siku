@@ -119,6 +119,14 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
    保留消减专属恢复分支和两条构建校验。全量 pytest 953 passed、Ruff 与 OpenSpec
    strict 通过，DashScope golden set Recall@5=0.9375 / MRR@10=0.8927；基线未改。
    设计与验收证据见归档 `design.md`、`review.md`。
+2. ~~refactor-cross-cutting-dedup~~ ✅（2026-12-25，归档
+   `2026-12-25-refactor-cross-cutting-dedup`，skip_specs）：结构腐化审查 10 问题全量
+   收敛——错误包装（CLI `graph_stage_fail` + HTTP `_log_and_map`）、哈希与附件命名
+   （`hashing.sha256_of` + `artifact_basename` 单点）、LLM 装配与 key 解析
+   （`build_llm_provider` + `_resolve_credential`）、SyncEntry 行映射与写锁守卫、
+   UI `isApiError`/`connectionFallback` 六视图收敛、死代码删除；行为等价（错误码/
+   状态/文案逐字核对），全量 pytest 955 passed + ui vitest 133，独立复查 10 项
+   9 过、3 发现已修。证据见归档 `review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 

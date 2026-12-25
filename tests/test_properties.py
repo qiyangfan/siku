@@ -14,8 +14,8 @@ from hypothesis import strategies as st
 
 from siku.graph.errors import GraphExtractionError
 from siku.graph.parsing import parse_extraction
+from siku.hashing import sha256_of
 from siku.retrieve.models import derive_chunk_id
-from siku.sync.scanner import sha256_of
 from siku.wiki.render import entry_file_name
 
 _EXCLUDED_CATEGORIES: tuple[Literal["Cs"], ...] = ("Cs",)

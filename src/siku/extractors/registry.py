@@ -22,8 +22,8 @@ def legacy_office_target(suffix: str) -> str | None:
     return _LEGACY_OFFICE_TARGETS.get(suffix.lower())
 
 
-def extractor_registry() -> dict[str, Extractor]:
-    """返回扩展名到格式适配器的注册表。"""
+def extractor_suffixes() -> tuple[tuple[str, Extractor], ...]:
+    """全部格式适配器的 (后缀, 适配器) 展开；注册表与白名单共用同一事实源。"""
     extractors: tuple[Extractor, ...] = (
         MarkdownExtractor(),
         HtmlExtractor(),
@@ -33,4 +33,14 @@ def extractor_registry() -> dict[str, Extractor]:
         PowerPointExtractor(),
         ExcelExtractor(),
     )
-    return {suffix: extractor for extractor in extractors for suffix in extractor.suffixes}
+    return tuple((suffix, extractor) for extractor in extractors for suffix in extractor.suffixes)
+
+
+def extractor_registry() -> dict[str, Extractor]:
+    """返回扩展名到格式适配器的注册表。"""
+    return dict(extractor_suffixes())
+
+
+def suffix_whitelist() -> set[str]:
+    """全部格式适配器支持的后缀集合；扫描/摄取入口的 whitelist 单点来源。"""
+    return {suffix for suffix, _extractor in extractor_suffixes()}

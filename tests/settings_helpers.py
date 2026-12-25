@@ -45,8 +45,9 @@ def _wrap_provider(base: type[Any], transport: httpx.BaseTransport) -> type[Any]
 
 
 def inject_transport(monkeypatch: pytest.MonkeyPatch, transport: httpx.BaseTransport) -> None:
+    # LLM provider 经 model_supply.build_llm_provider 装配，补丁打在装配层。
     monkeypatch.setattr(
-        "siku.api.settings.HttpxLlmProvider",
+        "siku.model_supply.HttpxLlmProvider",
         _wrap_provider(HttpxLlmProvider, transport),
     )
     monkeypatch.setattr(

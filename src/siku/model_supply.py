@@ -20,6 +20,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -27,8 +28,10 @@ from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
     DEFAULT_BASE_URL,
     DEFAULT_MODEL_ID,
+    DEFAULT_TIMEOUT_SECONDS,
     LLM_PROTOCOLS,
     PROTOCOL_OPENAI_CHAT,
+    HttpxLlmProvider,
 )
 from siku.retrieve.api_providers import ApiEmbeddingProvider, ApiRerankerProvider
 from siku.retrieve.errors import (
@@ -490,6 +493,27 @@ def resolve_rerank_channel(
         model=merged.model,
         api_key=merged.api_key,
         api_key_env=merged.api_key_env,
+    )
+
+
+def build_llm_provider(
+    channel: ResolvedChannel,
+    *,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    transport: httpx.BaseTransport | None = None,
+) -> HttpxLlmProvider:
+    """把解析后的 LLM 通道装配为 provider；全部装配点的单一路径。
+
+    明文凭证直接注入，``api_key_env`` 缺省回退与 HttpxLlmProvider 缺省一致。
+    """
+    return HttpxLlmProvider(
+        base_url=channel.base_url,
+        model_id=channel.model,
+        api_key=channel.api_key.get_secret_value() if channel.api_key else None,
+        api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
+        timeout_seconds=timeout_seconds,
+        transport=transport,
+        protocol=channel.protocol,
     )
 
 
