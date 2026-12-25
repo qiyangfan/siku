@@ -19,7 +19,6 @@ from mcp.types import CallToolResult, TextContent
 from tests.test_api_reading import seed_small_graph, write_note
 from tests.test_entity_join import build_join_library, seed_join_graph
 
-from siku.cli.core import WRITE_LOCK_TIMEOUT_SECS
 from siku.graph.errors import (
     LlmAuthError,
     LlmConnectionError,
@@ -30,6 +29,7 @@ from siku.mcp import server as mcp_server
 from siku.mcp.server import McpToolError
 from siku.retrieve.errors import InvalidQueryError
 from siku.retrieve.models import Citation, SearchResult
+from siku.sync.locking import WRITE_LOCK_TIMEOUT_SECS
 
 # ---------------------------------------------------------------------------
 # 假上游

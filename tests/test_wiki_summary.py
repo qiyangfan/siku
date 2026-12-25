@@ -161,6 +161,10 @@ class CommunitySummarizerForTest:
             build_summary_system_prompt(), build_summary_prompt(members, relations)
         )
 
+    def close(self) -> None:
+        """与 CommunitySummarizer 接口对齐：释放底层 LLM 通道。"""
+        self._provider.close()
+
 
 class TestMissingGraph:
     def test_missing_graph_artifacts_raise_domain_error(self, tmp_path: Path) -> None:

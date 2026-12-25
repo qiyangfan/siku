@@ -57,7 +57,5 @@ class LlmGraphExtractor:
         return parse_extraction(content, chunk_id=chunk.chunk_id)
 
     def close(self) -> None:
-        """释放底层 LLM 通道资源（若有）。"""
-        close = getattr(self._provider, "close", None)
-        if callable(close):
-            close()
+        """释放底层 LLM 通道资源。"""
+        self._provider.close()

@@ -240,6 +240,34 @@ class TestWikiCommand:
         assert result.exit_code == 1
         assert "未配置 LLM API key" in result.output
 
+    def test_vault_option_passthrough(self, tmp_path: Path, patched_llm: object) -> None:
+        """--vault 传入值须用于写锁：自定义 vault 全链路（graph→wiki）可走通。"""
+        custom_vault = tmp_path / "custom-vault"
+        write_corpus(custom_vault)
+        data_dir = tmp_path / "data"
+        assert (
+            runner.invoke(
+                app, ["graph", "--vault", str(custom_vault), "--data-dir", str(data_dir)]
+            ).exit_code
+            == 0
+        )
+        args = ["wiki", "--vault", str(custom_vault), "--data-dir", str(data_dir)]
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+        json_payload = json.loads(runner.invoke(app, [*args, "--json"]).output)
+        assert json_payload["empty_graph"] is False
+
+    def test_default_vault_matches_graph_default(
+        self, tmp_path: Path, patched_llm: object, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """不传 --vault 时与 graph 命令同落缺省 vault：默认路径行为不变。"""
+        monkeypatch.chdir(tmp_path)
+        write_corpus(tmp_path / VAULT)
+        data_dir = tmp_path / "data"
+        assert runner.invoke(app, ["graph", "--data-dir", str(data_dir)]).exit_code == 0
+        result = runner.invoke(app, ["wiki", "--data-dir", str(data_dir)])
+        assert result.exit_code == 0, result.output
+
 
 class TestGraphPreWarning:
     def test_model_change_prewarns_full_reextract_on_stderr(

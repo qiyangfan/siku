@@ -41,6 +41,9 @@ class FakeEmbeddingProvider:
             for text in texts
         ]
 
+    def close(self) -> None:
+        """与真实 provider 接口对齐：装配点 finally 释放路径可用。"""
+
 
 @dataclass
 class FakeRerankerProvider:
@@ -60,3 +63,6 @@ class FakeRerankerProvider:
         if self.script == "error":
             raise ProviderError("fake reranker model crashed")
         return [self.score_map.get(text, self.default_score) for text in texts]
+
+    def close(self) -> None:
+        """与真实 provider 接口对齐：装配点 finally 释放路径可用。"""

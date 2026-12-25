@@ -102,6 +102,9 @@ class TestGraphExtractorProtocol:
             def extract(self, chunk: Any) -> GraphExtraction:
                 return GraphExtraction(entities=(), relations=())
 
+            def close(self) -> None:
+                """与 GraphExtractor 协议对齐。"""
+
         extractor: GraphExtractor = FakeExtractor()
         chunk = _minimal_chunk()
         assert extractor.extract(chunk) == GraphExtraction(entities=(), relations=())

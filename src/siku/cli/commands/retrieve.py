@@ -27,22 +27,22 @@ from siku.cli.app import (
     app,
 )
 from siku.cli.core import (
-    close_quietly,
-    embedding_cli_values,
     embedding_component,
     fail,
-    rerank_cli_values,
     rerank_mode_text,
     reranker_component,
 )
-from siku.model_supply import (
-    channel_slug,
-)
+from siku.model_supply import ChannelValues, channel_slug
 from siku.retrieve.errors import (
     EvaluationError,
     RetrievalError,
 )
-from siku.retrieve.evaluation import CaseResult, EvaluationReport
+from siku.retrieve.evaluation import (
+    PROVIDER_KIND_API,
+    PROVIDER_KIND_RERANK_NONE,
+    CaseResult,
+    EvaluationReport,
+)
 from siku.retrieve.models import INDEX_TEXT_VERSION, SearchOptions, SearchResult
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
 from siku.retrieve.service import SearchService
@@ -75,12 +75,18 @@ def search(
     reranker: RerankerProvider | None = None
     try:
         _, embedding = embedding_component(
-            embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+            ChannelValues(
+                base_url=embedding_base_url,
+                model=embedding_model,
+                api_key_env=embedding_api_key_env,
+            ),
             embedding_dimensions,
         )
         _, reranker = reranker_component(
             reranker_mode,
-            rerank_cli_values(rerank_base_url, rerank_model, rerank_api_key_env),
+            ChannelValues(
+                base_url=rerank_base_url, model=rerank_model, api_key_env=rerank_api_key_env
+            ),
         )
         service = SearchService(data_dir, embedding, reranker)
         results = service.search(query, SearchOptions(top_k=top_k, candidate_k=candidate_k))
@@ -88,9 +94,9 @@ def search(
         fail(f"检索失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
         if reranker is not None:
-            close_quietly(reranker)
+            reranker.close()
     if json_output:
         typer.echo(
             json.dumps(
@@ -223,12 +229,18 @@ def _run_evaluation(
     try:
         cases = _load_golden_set(golden_set)
         embedding_channel, embedding = embedding_component(
-            embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+            ChannelValues(
+                base_url=embedding_base_url,
+                model=embedding_model,
+                api_key_env=embedding_api_key_env,
+            ),
             None,
         )
         rerank_channel, reranker = reranker_component(
             reranker_mode,
-            rerank_cli_values(rerank_base_url, rerank_model, rerank_api_key_env),
+            ChannelValues(
+                base_url=rerank_base_url, model=rerank_model, api_key_env=rerank_api_key_env
+            ),
         )
         service = SearchService(data_dir, embedding, reranker)
         options = SearchOptions()
@@ -251,7 +263,7 @@ def _run_evaluation(
                 top_k=options.top_k,
                 candidate_k=options.candidate_k,
                 rrf_k=options.rrf_k,
-                provider_kind="api" if rerank_active else "rerank-none",
+                provider_kind=PROVIDER_KIND_API if rerank_active else PROVIDER_KIND_RERANK_NONE,
                 embedding_base_url_host=base_url_host(embedding_channel.base_url),
                 reranker_base_url_host=(
                     base_url_host(rerank_channel.base_url) if rerank_channel else None
@@ -281,9 +293,9 @@ def _run_evaluation(
         fail(f"评测失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
         if reranker is not None:
-            close_quietly(reranker)
+            reranker.close()
 
 
 def _compare_against_baseline(

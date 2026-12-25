@@ -31,19 +31,10 @@ from siku.api.reading import (
     graph_search,
     read_note_detail,
 )
-from siku.cli.core import library_write_guard
 from siku.graph.errors import GraphArtifactsMissingError, GraphStoreCorruptError
 from siku.graph.providers import DEFAULT_API_KEY_ENV, HttpxLlmProvider
 from siku.ingest import IngestError, ingest_path
-from siku.model_supply import (
-    ChannelValues,
-    build_embedding_provider,
-    build_llm_provider,
-    build_reranker_provider,
-    resolve_embedding_channel,
-    resolve_llm_channel,
-    resolve_rerank_channel,
-)
+from siku.model_supply import ChannelValues, build_answer_provider, build_search_service
 from siku.qa.models import (
     ANSWER_DEFAULT_CANDIDATE_K,
     ANSWER_DEFAULT_TOP_K,
@@ -60,7 +51,7 @@ from siku.retrieve.errors import (
 )
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.service import SearchService
-from siku.sync.locking import LibraryWriteBusyError
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard
 from siku.sync.registry import SyncRegistry, library_db_path
 
 logger = logging.getLogger(__name__)
@@ -117,31 +108,13 @@ def _library_write_guard(vault: Path, data_dir: Path) -> Iterator[None]:
 
 
 def _search_service(data_dir: Path) -> SearchService:
-    """现解析 embedding/rerank 通道并装配检索服务。
-
-    embedding 不可用直接报错；rerank 的 ``ModelNotAvailableError`` 按 none 处理
-    （与 CLI 的 `_reranker_component` 一致）。
-    """
-    channel = resolve_embedding_channel(ChannelValues())
-    embedding = build_embedding_provider(channel)
-    reranker = None
-    try:
-        try:
-            rerank_channel = resolve_rerank_channel(ChannelValues())
-        except ModelNotAvailableError:
-            rerank_channel = None
-        if rerank_channel is not None:
-            reranker = build_reranker_provider(rerank_channel)
-        return SearchService(data_dir, embedding, reranker)
-    except Exception:
-        embedding.close()
-        raise
+    """现装配检索服务；兜底语义收敛到 :func:`build_search_service` 工厂。"""
+    return build_search_service(ChannelValues(), ChannelValues(), data_dir)
 
 
 def _answer_provider() -> HttpxLlmProvider:
-    """现解析 LLM 通道并构建问答 provider（与 serve 的 _llm_provider_factory 同口径）。"""
-    channel = resolve_llm_channel(ChannelValues())
-    return build_llm_provider(channel)
+    """现构建问答 provider（与 serve 的 _llm_provider_factory 同口径）。"""
+    return build_answer_provider(ChannelValues())
 
 
 # ---------------------------------------------------------------------------

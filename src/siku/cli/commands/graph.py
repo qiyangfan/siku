@@ -11,14 +11,16 @@ import typer
 from siku.cli.app import (
     DEFAULT_DATA_DIR,
     DEFAULT_VAULT,
+    LlmApiKeyEnvOpt,
+    LlmBaseUrlOpt,
+    LlmModelOpt,
     LlmProtocolOpt,
     app,
     protocol_value,
 )
 from siku.cli.core import (
     cli_write_guard,
-    fail,
-    llm_config_error_message,
+    resolve_llm_or_fail,
 )
 from siku.cli.errors import graph_stage_fail
 from siku.graph.community import SummaryIdentity
@@ -35,12 +37,9 @@ from siku.graph.refresh import (
 from siku.graph.report import SCALE_WARN_EDGES
 from siku.graph.service import build_graph
 from siku.model_supply import (
-    ChannelValues,
     build_llm_provider,
-    resolve_llm_channel,
 )
 from siku.retrieve.errors import (
-    ModelNotAvailableError,
     RetrievalError,
 )
 from siku.wiki.service import generate_wiki
@@ -53,23 +52,9 @@ def graph(
     data_dir: Annotated[
         Path, typer.Option("--data-dir", help="派生图谱数据目录。")
     ] = DEFAULT_DATA_DIR,
-    api_key_env: Annotated[
-        str | None,
-        typer.Option(
-            "--api-key-env",
-            help="存放 LLM API key 的环境变量名（BYO key）；"
-            f"缺省读分层配置，最终缺省 {DEFAULT_API_KEY_ENV}；"
-            "若 LLM 通道完全未配置且 DASHSCOPE_API_KEY 已设置，则回退读该变量。",
-        ),
-    ] = None,
-    llm_base_url: Annotated[
-        str | None,
-        typer.Option("--llm-base-url", help="openai 兼容 LLM 服务的 base URL；缺省读分层配置。"),
-    ] = None,
-    llm_model: Annotated[
-        str | None,
-        typer.Option("--llm-model", help="LLM 模型名称；缺省读分层配置。"),
-    ] = None,
+    api_key_env: LlmApiKeyEnvOpt = None,
+    llm_base_url: LlmBaseUrlOpt = None,
+    llm_model: LlmModelOpt = None,
     llm_protocol: LlmProtocolOpt = None,
     rebuild: Annotated[
         bool, typer.Option("--rebuild", help="忽略抽取缓存，强制全部重抽。")
@@ -77,17 +62,7 @@ def graph(
     json_output: Annotated[bool, typer.Option("--json", help="输出机器可读 JSON。")] = False,
 ) -> None:
     """构建知识图谱并输出体检报告（LLM 抽取，BYO key）。"""
-    try:
-        llm = resolve_llm_channel(
-            ChannelValues(
-                base_url=llm_base_url,
-                model=llm_model,
-                api_key_env=api_key_env,
-                protocol=protocol_value(llm_protocol),
-            )
-        )
-    except ModelNotAvailableError as exc:
-        fail(llm_config_error_message(exc), exc)
+    llm = resolve_llm_or_fail(llm_base_url, llm_model, api_key_env, protocol_value(llm_protocol))
     resolved_key_env = llm.api_key_env or DEFAULT_API_KEY_ENV
     extractor = LlmGraphExtractor(provider=build_llm_provider(llm))
     summarizer: CommunitySummarizer | None = None
@@ -154,44 +129,21 @@ def graph(
 
 @app.command()
 def wiki(
+    vault: Annotated[Path, typer.Option("--vault", help="事实层 vault 目录。")] = DEFAULT_VAULT,
     data_dir: Annotated[
         Path, typer.Option("--data-dir", help="派生图谱数据目录。")
     ] = DEFAULT_DATA_DIR,
-    api_key_env: Annotated[
-        str | None,
-        typer.Option(
-            "--api-key-env",
-            help="存放 LLM API key 的环境变量名（BYO key）；"
-            f"缺省读分层配置，最终缺省 {DEFAULT_API_KEY_ENV}；"
-            "若 LLM 通道完全未配置且 DASHSCOPE_API_KEY 已设置，则回退读该变量。",
-        ),
-    ] = None,
-    llm_base_url: Annotated[
-        str | None,
-        typer.Option("--llm-base-url", help="openai 兼容 LLM 服务的 base URL；缺省读分层配置。"),
-    ] = None,
-    llm_model: Annotated[
-        str | None,
-        typer.Option("--llm-model", help="LLM 模型名称；缺省读分层配置。"),
-    ] = None,
+    api_key_env: LlmApiKeyEnvOpt = None,
+    llm_base_url: LlmBaseUrlOpt = None,
+    llm_model: LlmModelOpt = None,
     llm_protocol: LlmProtocolOpt = None,
     json_output: Annotated[bool, typer.Option("--json", help="输出机器可读 JSON。")] = False,
 ) -> None:
     """生成 wiki 总目条目（每社区一篇，LLM 摘要，BYO key）。"""
-    try:
-        llm = resolve_llm_channel(
-            ChannelValues(
-                base_url=llm_base_url,
-                model=llm_model,
-                api_key_env=api_key_env,
-                protocol=protocol_value(llm_protocol),
-            )
-        )
-    except ModelNotAvailableError as exc:
-        fail(llm_config_error_message(exc), exc)
+    llm = resolve_llm_or_fail(llm_base_url, llm_model, api_key_env, protocol_value(llm_protocol))
     summarizer = CommunitySummarizer(provider=build_llm_provider(llm))
     try:
-        with cli_write_guard(DEFAULT_VAULT, data_dir):
+        with cli_write_guard(vault, data_dir):
             result = generate_wiki(data_dir, summarizer)
     except (GraphError, RetrievalError) as exc:
         graph_stage_fail("wiki 生成失败", exc, llm.api_key_env or DEFAULT_API_KEY_ENV)

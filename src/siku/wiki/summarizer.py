@@ -25,6 +25,10 @@ class Summarizer(Protocol):
         """生成社区摘要；失败必须抛领域错误，禁止返回空串。"""
         ...
 
+    def close(self) -> None:
+        """释放底层 LLM 通道资源；装配点 finally 调用。"""
+        ...
+
 
 def build_summary_system_prompt() -> str:
     """摘要系统 prompt：与抽取 prompt 相互独立，版本独立演进。"""
@@ -78,7 +82,5 @@ class CommunitySummarizer:
         return summary
 
     def close(self) -> None:
-        """释放底层 LLM 通道资源（若有）。"""
-        close = getattr(self._provider, "close", None)
-        if callable(close):
-            close()
+        """释放底层 LLM 通道资源。"""
+        self._provider.close()

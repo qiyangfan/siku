@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -21,6 +22,19 @@ def one_block(path: Path, text: str, anchor: str | None = None) -> ExtractedDocu
             title = heading.group(1).strip()
             break
     return ExtractedDocument(title=title, blocks=(ExtractedBlock(cleaned, anchor),))
+
+
+def document_or_raise(
+    path: Path, blocks: Sequence[ExtractedBlock], *, title: str | None = None
+) -> ExtractedDocument:
+    """空产出守卫的统一出口：blocks 为空抛 ``ExtractorError``，否则组装领域文档。
+
+    ``title`` 缺省取文件名主干；格式适配器自带标题（如 EPUB 书名、HTML 首个标题）
+    时显式传入。
+    """
+    if not blocks:
+        raise ExtractorError(f"No readable content was extracted from {path.name}.")
+    return ExtractedDocument(title=title or path.stem, blocks=tuple(blocks))
 
 
 class VisibleTextParser(HTMLParser):

@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 METRIC_KEYS = ("recall_at_5", "mrr_at_10")
 BASELINE_TOLERANCE = 1e-9
 
+# 基线快照 provider_kind 的两种取值：api（embedding+rerank 全链）与 rerank-none。
+PROVIDER_KIND_API = "api"
+PROVIDER_KIND_RERANK_NONE = "rerank-none"
+
 
 @dataclass(frozen=True)
 class ExpectedSource:

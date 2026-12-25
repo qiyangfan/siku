@@ -40,6 +40,9 @@ class EmbeddingProvider(Protocol):
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         """返回与输入等长、维度恒定的向量批次；失败抛 ProviderError。"""
 
+    def close(self) -> None:
+        """释放底层连接资源；装配点 finally 调用。"""
+
 
 @runtime_checkable
 class RerankerProvider(Protocol):
@@ -50,6 +53,9 @@ class RerankerProvider(Protocol):
 
     def rerank(self, query: str, texts: Sequence[str]) -> list[float]:
         """返回与 texts 等长的相关性分数序列；失败抛 ProviderError。"""
+
+    def close(self) -> None:
+        """释放底层连接资源；装配点 finally 调用。"""
 
 
 def validate_embedding_output(
