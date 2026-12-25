@@ -3,7 +3,12 @@
 from pathlib import Path
 from typing import Any
 
-from siku.extractors.models import ExtractedBlock, ExtractedDocument, ExtractorError
+from siku.extractors.common import document_or_raise
+from siku.extractors.models import (
+    ExtractedBlock,
+    ExtractedDocument,
+    ExtractorError,
+)
 
 
 def _cell_text(value: Any) -> str:
@@ -40,6 +45,4 @@ class ExcelExtractor:
                 blocks.append(ExtractedBlock("\n".join(lines), f"sheet:{worksheet.title}"))
         finally:
             workbook.close()
-        if not blocks:
-            raise ExtractorError(f"No readable content was extracted from {source_path.name}.")
-        return ExtractedDocument(source_path.stem, tuple(blocks))
+        return document_or_raise(source_path, blocks)

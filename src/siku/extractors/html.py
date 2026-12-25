@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from siku.extractors.common import parse_html
-from siku.extractors.models import ExtractedBlock, ExtractedDocument, ExtractorError
+from siku.extractors.common import document_or_raise, parse_html
+from siku.extractors.models import ExtractedBlock, ExtractedDocument
 
 
 class HtmlExtractor:
@@ -13,9 +13,6 @@ class HtmlExtractor:
 
     def extract(self, source_path: Path) -> ExtractedDocument:
         heading, text = parse_html(source_path.read_text(encoding="utf-8"))
-        if not text.strip():
-            raise ExtractorError(f"No readable content was extracted from {source_path.name}.")
-        return ExtractedDocument(
-            title=heading or source_path.stem,
-            blocks=(ExtractedBlock(text.strip()),),
+        return document_or_raise(
+            source_path, (ExtractedBlock(text.strip()),), title=heading or source_path.stem
         )
