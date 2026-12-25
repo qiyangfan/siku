@@ -94,9 +94,9 @@ def _read_mapped(exc: Exception, *, api_key_env: str = DEFAULT_API_KEY_ENV) -> M
 
 
 def _library_busy() -> McpToolError:
-    # 码与 HTTP 面 library_job_busy 同源：同一冲突在各消费面必须同码
+    # 码与 HTTP 面写锁冲突同码（library_write_busy）：同一冲突在各消费面必须同码
     return McpToolError(
-        "library_job_busy",
+        "library_write_busy",
         "另一个 siku 进程正在写入该资料库，请等待其完成后再重试。",
     )
 

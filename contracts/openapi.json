@@ -2025,9 +2025,9 @@
             "type": "string",
             "title": "Source Id"
           },
-          "confirmed": {
+          "confirm": {
             "type": "boolean",
-            "title": "Confirmed",
+            "title": "Confirm",
             "default": false
           }
         },
@@ -2441,12 +2441,14 @@
           },
           "top_k": {
             "type": "integer",
+            "maximum": 20.0,
             "minimum": 1.0,
             "title": "Top K",
             "default": 10
           },
           "candidate_k": {
             "type": "integer",
+            "maximum": 100.0,
             "minimum": 1.0,
             "title": "Candidate K",
             "default": 50

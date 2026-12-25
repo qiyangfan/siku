@@ -566,7 +566,7 @@ def test_removal_endpoint_contract_via_api(tmp_path: Path) -> None:
     assert response.status_code == 422
     assert response.json()["code"] == "remove_confirm_required"
 
-    response = client.post("/api/library/remove", json={"source_id": "deadbeef", "confirmed": True})
+    response = client.post("/api/library/remove", json={"source_id": "deadbeef", "confirm": True})
     assert response.status_code == 404
     assert response.json()["code"] == "source_not_found"
 
@@ -582,12 +582,12 @@ def test_removal_endpoint_contract_via_api(tmp_path: Path) -> None:
     assert sync_row is not None and sync_row["removable"] is False
     sync_refused = client.post(
         "/api/library/remove",
-        json={"source_id": sync_row["source_id"], "confirmed": True},
+        json={"source_id": sync_row["source_id"], "confirm": True},
     )
     assert sync_refused.status_code == 409
     assert sync_refused.json()["code"] == "source_sync_managed"
 
-    response = client.post("/api/library/remove", json={"source_id": source_id, "confirmed": True})
+    response = client.post("/api/library/remove", json={"source_id": source_id, "confirm": True})
     assert response.status_code == 200
     job = _poll_job_done(client, response.json()["job_id"])
     assert job["state"] == "succeeded", job
