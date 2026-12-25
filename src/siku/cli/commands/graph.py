@@ -154,6 +154,7 @@ def graph(
 
 @app.command()
 def wiki(
+    vault: Annotated[Path, typer.Option("--vault", help="事实层 vault 目录。")] = DEFAULT_VAULT,
     data_dir: Annotated[
         Path, typer.Option("--data-dir", help="派生图谱数据目录。")
     ] = DEFAULT_DATA_DIR,
@@ -191,7 +192,7 @@ def wiki(
         fail(llm_config_error_message(exc), exc)
     summarizer = CommunitySummarizer(provider=build_llm_provider(llm))
     try:
-        with cli_write_guard(DEFAULT_VAULT, data_dir):
+        with cli_write_guard(vault, data_dir):
             result = generate_wiki(data_dir, summarizer)
     except (GraphError, RetrievalError) as exc:
         graph_stage_fail("wiki 生成失败", exc, llm.api_key_env or DEFAULT_API_KEY_ENV)
