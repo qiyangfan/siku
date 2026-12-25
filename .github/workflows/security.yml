@@ -56,8 +56,11 @@ jobs:
       - name: 同步依赖（锁定 uv.lock）
         run: uv sync --locked
 
+      # CVE-2026-137940：pillow 全版本受影响（13.0.0 已是最新，上游未发修复版），
+      # 本仓不 import PIL、摄取管线不触达 ImageMath，实际暴露接近零；临时忽略，
+      # 上游发修复版后立即升级并移除本条 ignore。
       - name: pip-audit
-        run: uv run pip-audit
+        run: uv run pip-audit --ignore-vuln CVE-2026-137940
 
       # 可选 extra 不进默认 env。导出完整锁定解析后按锁定版本审计，
       # 不安装 torch 系依赖（pip-audit 用 PyPI 漏洞数据，无需本地安装）。
@@ -66,7 +69,8 @@ jobs:
           set -euo pipefail
           uv export --extra ingest-pdf --no-hashes --no-emit-project \
             --format requirements-txt > "$RUNNER_TEMP/requirements-ingest-pdf.txt"
-          uv run pip-audit --no-deps -r "$RUNNER_TEMP/requirements-ingest-pdf.txt"
+          uv run pip-audit --no-deps --ignore-vuln CVE-2026-137940 \
+            -r "$RUNNER_TEMP/requirements-ingest-pdf.txt"
 
   rust-deps:
     runs-on: ubuntu-latest
