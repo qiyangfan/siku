@@ -16,7 +16,7 @@ from pathlib import Path
 from siku.graph.models import Entity
 from siku.graph.store import load_graph
 from siku.retrieve.errors import IndexUnavailableError, InvalidQueryError
-from siku.retrieve.indexer import database_path
+from siku.retrieve.index_artifacts import database_path
 from siku.retrieve.models import SearchResult
 from siku.retrieve.store import SqliteIndex
 
