@@ -6,7 +6,6 @@ import json
 from dataclasses import dataclass
 from typing import Protocol
 
-from siku.graph.parsing import strip_code_fence
 from siku.qa.errors import AnswerOutputError
 from siku.qa.models import (
     ANSWER_DEFAULT_CANDIDATE_K,
@@ -23,6 +22,7 @@ from siku.qa.models import (
 from siku.qa.providers import AnswerProvider
 from siku.retrieve.errors import InvalidQueryError
 from siku.retrieve.models import SearchOptions, SearchResult
+from siku.textutil import strip_code_fence
 
 _NO_EVIDENCE_ANSWER = (
     "当前检索没有找到足够证据，无法可靠回答这个问题。请换一种问法，或先建立/更新检索索引。"
