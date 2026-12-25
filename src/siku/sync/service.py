@@ -84,14 +84,28 @@ class StagedCopy:
     mtime_ns: int
 
 
+class PlannedContentChangedError(RuntimeError):
+    """计划后上游文件内容已变更；携带按实际内容完成的暂存副本，交调用方按变更惯例处置。"""
+
+    def __init__(self, staged: StagedCopy) -> None:
+        super().__init__("upstream file changed after the scan plan was made")
+        self.staged = staged
+
+
 def stage_file(
     source_path: Path,
     *,
     feed_root: Path,
     dir_id: str,
+    expected_hash: str | None = None,
     staging_root: Path = STAGING_ROOT,
 ) -> StagedCopy:
-    """按内容哈希确定性暂存；路径含来源 ID 与相对路径，不同目录的同名文件身份独立。"""
+    """按内容哈希确定性暂存；路径含来源 ID 与相对路径，不同目录的同名文件身份独立。
+
+    ``expected_hash`` 传扫描期算好的哈希时用于边拷边校验（拷贝即读取，无二次全量读）；
+    实测哈希与传入值不一致说明计划后文件已变更，抛
+    :class:`PlannedContentChangedError` 并携带已按实际内容完成的暂存副本。
+    """
     digest = hashlib.sha256()
     staging_root.mkdir(parents=True, exist_ok=True)
     scratch = staging_root / f".stage-{uuid4().hex}.tmp"
@@ -100,19 +114,23 @@ def stage_file(
             for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
                 digest.update(chunk)
                 sink.write(chunk)
+        actual_hash = digest.hexdigest()
         relative = source_path.relative_to(feed_root).as_posix()
-        target = staging_root / digest.hexdigest()[:12] / dir_id / relative
+        target = staging_root / actual_hash[:12] / dir_id / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(scratch, target)
     finally:
         scratch.unlink(missing_ok=True)
     stat = target.stat()
-    return StagedCopy(
+    staged = StagedCopy(
         path=target,
-        content_hash=digest.hexdigest(),
+        content_hash=actual_hash,
         size=stat.st_size,
         mtime_ns=stat.st_mtime_ns,
     )
+    if expected_hash is not None and actual_hash != expected_hash:
+        raise PlannedContentChangedError(staged)
+    return staged
 
 
 def discard_staged(path: Path, *, staging_root: Path = STAGING_ROOT) -> None:
@@ -363,6 +381,17 @@ class SyncService:
                 )
             )
 
+    def _announce_plan_drift(self, upstream: Path, observer: ScanObserver) -> None:
+        """向用户回报「计划后文件已变更，按实际内容入库」。"""
+        observer.op_finished(
+            ScanOpResult(
+                name=upstream.name,
+                path=str(upstream),
+                status="updated",
+                detail="扫描后文件内容又发生了变化，已按最新内容入库。",
+            )
+        )
+
     def _run_ingest_op(
         self, dir_id: str, source_root: str, ingest: PlannedIngest, observer: ScanObserver
     ) -> None:
@@ -371,7 +400,22 @@ class SyncService:
         observer.op_started(upstream.name)
         staged: StagedCopy | None = None
         try:
-            staged = stage_file(upstream, feed_root=Path(source_root), dir_id=dir_id)
+            try:
+                staged = stage_file(
+                    upstream,
+                    feed_root=Path(source_root),
+                    dir_id=dir_id,
+                    expected_hash=ingest.content_hash,
+                )
+            except PlannedContentChangedError as changed:
+                # 计划后文件已变更：沿用既有变更惯例（按新内容入库并对旧版本超替），
+                # 仅在结果里向用户说明哈希对不上。
+                staged = changed.staged
+                logger.info(
+                    "upstream changed after planning, ingesting actual content: file=%s",
+                    upstream,
+                )
+                self._announce_plan_drift(upstream, observer)
             report = self._ingest_handler(staged.path, self._vault)
         except IngestError as exc:
             observer.op_finished(
