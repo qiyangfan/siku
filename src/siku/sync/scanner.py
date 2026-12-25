@@ -48,6 +48,16 @@ class PlannedRename:
     new_path: Path
 
 
+@dataclass(frozen=True)
+class PlannedStatRefresh:
+    """一个仅 stat 变化的上游文件：仅刷新登记的 stat 缓存，免得下轮重复哈希。"""
+
+    upstream_path: str
+    size: int
+    mtime_ns: int
+    digest: str
+
+
 @dataclass
 class _PlanActions:
     """一轮扫描计划中的待执行动作集合。"""
@@ -59,7 +69,7 @@ class _PlanActions:
     # 缺失：linked 登记的文件消失且非改名 → 标记 missing
     vanished: list[str] = field(default_factory=list)
     # stat 变化但哈希未变：仅刷新登记的 stat 缓存，免得下轮重复哈希
-    stat_refresh: list[tuple[str, int, int, str]] = field(default_factory=list)
+    stat_refresh: list[PlannedStatRefresh] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)
 
 
@@ -75,7 +85,13 @@ class SourcePlan:
     @property
     def has_work(self) -> bool:
         actions = self.actions
-        return bool(actions.ingests or actions.renames or actions.relinks or actions.vanished)
+        return bool(
+            actions.ingests
+            or actions.renames
+            or actions.relinks
+            or actions.vanished
+            or actions.stat_refresh
+        )
 
 
 def iter_regular_files(root: Path) -> tuple[list[Path], str | None]:
@@ -196,7 +212,11 @@ def _classify_file(
     if outcome == "unchanged":
         return
     if outcome == "refresh":
-        plan.actions.stat_refresh.append((path_str, stat.st_size, stat.st_mtime_ns, digest))
+        plan.actions.stat_refresh.append(
+            PlannedStatRefresh(
+                upstream_path=path_str, size=stat.st_size, mtime_ns=stat.st_mtime_ns, digest=digest
+            )
+        )
         return
     fresh[path_str] = (digest, stat.st_size, stat.st_mtime_ns)
 

@@ -12,7 +12,13 @@ from siku.sync.registry import (
     SyncSource,
     SyncTombstone,
 )
-from siku.sync.scanner import PlannedIngest, PlannedRename, SourcePlan, plan_source
+from siku.sync.scanner import (
+    PlannedIngest,
+    PlannedRename,
+    PlannedStatRefresh,
+    SourcePlan,
+    plan_source,
+)
 from siku.sync.service import (
     ScanObserver,
     ScanOpResult,
@@ -34,6 +40,7 @@ __all__ = [
     "QUARANTINE_DIR_NAME",
     "PlannedIngest",
     "PlannedRename",
+    "PlannedStatRefresh",
     "ScanObserver",
     "ScanOpResult",
     "SourceAlreadyRegisteredError",

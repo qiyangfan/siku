@@ -321,12 +321,18 @@ class SyncService:
         self, plan: SourcePlan, entries: dict[str, SyncEntry], observer: ScanObserver
     ) -> None:
         """内容未变仅 stat 变化：刷新登记缓存，免得下轮重复哈希。"""
-        for upstream_path, size, mtime_ns, digest in plan.actions.stat_refresh:
+        for refresh in plan.actions.stat_refresh:
+            upstream_path = refresh.upstream_path
             entry = entries.get(upstream_path)
             if entry is None:
                 continue
             self._registry.upsert_entry(
-                replace(entry, content_hash=digest, size=size, mtime_ns=mtime_ns)
+                replace(
+                    entry,
+                    content_hash=refresh.digest,
+                    size=refresh.size,
+                    mtime_ns=refresh.mtime_ns,
+                )
             )
             observer.op_finished(
                 ScanOpResult(
