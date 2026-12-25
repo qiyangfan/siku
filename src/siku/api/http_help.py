@@ -56,13 +56,6 @@ def log_and_map(
     return error_response(mapping.status_code, mapping.code, mapping.message)
 
 
-def close_if_supported(resource: object) -> None:
-    """资源带 close 方法时关闭它，否则静默跳过。"""
-    close = getattr(resource, "close", None)
-    if callable(close):
-        close()
-
-
 def paths_overlap(a: str, b: str) -> bool:
     """两个已解析路径相等或存在包含关系时返回 True。"""
     parts_a = Path(a).parts

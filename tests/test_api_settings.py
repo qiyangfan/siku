@@ -655,7 +655,7 @@ class TestSearchProviderReload:
             builds.append(str(channel.model))  # type: ignore[attr-defined]
             return FakeEmbeddingProvider(dimensions=4, model_id=str(channel.model))  # type: ignore[attr-defined]
 
-        monkeypatch.setattr("siku.api.app.build_embedding_provider", fake_build_embedding)
+        monkeypatch.setattr("siku.model_supply.build_embedding_provider", fake_build_embedding)
         write_note(tmp_path / "vault")
         sync_index(
             tmp_path / "vault",
@@ -682,6 +682,9 @@ class TestSearchProviderReload:
         class RecordingProvider:
             def __init__(self, **kwargs: Any) -> None:
                 calls.append(kwargs)
+
+            def close(self) -> None:
+                """测试替身无资源可释放。"""
 
         monkeypatch.setattr("siku.model_supply.HttpxLlmProvider", RecordingProvider)
         save_config(

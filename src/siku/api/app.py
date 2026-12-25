@@ -23,7 +23,6 @@ from siku import __version__
 from siku.api.http_help import (
     LIBRARY_BUSY_RESPONSE,
     WRITE_LOCK_TIMEOUT_SECS,
-    close_if_supported,
     error_response,
     log_and_map,
 )
@@ -81,14 +80,12 @@ from siku.ingest import IngestReport, ingest_path
 from siku.model_supply import (
     ChannelValues,
     ModelSupplyConfig,
+    build_answer_provider,
     build_embedding_provider,
-    build_llm_provider,
-    build_reranker_provider,
+    build_search_service,
     llm_env_fallback_channel,
     load_config,
     resolve_embedding_channel,
-    resolve_llm_channel,
-    resolve_rerank_channel,
     save_config,
 )
 from siku.qa.providers import AnswerProvider
@@ -131,15 +128,13 @@ def _supply_search_service(
     rerank_supply: ChannelValues | None,
     embedding_dimensions: int | None = None,
 ) -> SearchService:
-    """装配检索服务；embedding 缺失时报配置错误，rerank 不可用时按 reranker=none 处理。"""
-    embedding_channel = resolve_embedding_channel(embedding_supply)
-    embedding = build_embedding_provider(embedding_channel, dimensions=embedding_dimensions)
-    reranker = None
-    try:
-        reranker = build_reranker_provider(resolve_rerank_channel(rerank_supply))
-    except ModelNotAvailableError:
-        reranker = None
-    return SearchService(data_dir, embedding, reranker)
+    """装配检索服务；委托 model_supply 的单一路径（MCP/CLI 同口径）。"""
+    return build_search_service(
+        embedding_supply,
+        rerank_supply,
+        data_dir,
+        dimensions=embedding_dimensions,
+    )
 
 
 class _SearchSupplyCache:
@@ -181,8 +176,7 @@ def _llm_provider_factory(
     """每次请求重新解析 LLM 通道并新建 provider，用后由调用方关闭。"""
 
     def factory() -> HttpxLlmProvider:
-        channel = resolve_llm_channel(llm_supply)
-        return build_llm_provider(channel)
+        return build_answer_provider(llm_supply)
 
     return factory
 
@@ -597,7 +591,7 @@ def _register_retrieval_routes(
             )
         finally:
             if provider is not None:
-                close_if_supported(provider)
+                provider.close()
         logger.info(
             "API ask completed: request_id=%s result_count=%d insufficient_evidence=%s",
             request_id,

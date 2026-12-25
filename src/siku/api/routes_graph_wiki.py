@@ -18,7 +18,6 @@ from fastapi.responses import JSONResponse
 from siku.api.http_help import (
     LIBRARY_BUSY_RESPONSE,
     WRITE_LOCK_TIMEOUT_SECS,
-    close_if_supported,
     error_response,
     log_and_map,
 )
@@ -144,7 +143,7 @@ def _register_graph_build(
             )
         finally:
             if extractor is not None:
-                close_if_supported(extractor)
+                extractor.close()
         report = result.report
         return GraphResponse(
             chunks=report.counts.chunks,
@@ -279,7 +278,7 @@ def _register_wiki_build(
             )
         finally:
             if summarizer is not None:
-                close_if_supported(summarizer)
+                summarizer.close()
         return WikiResponse(
             entries=result.entry_count,
             cache_hits=result.cache_hits,

@@ -62,6 +62,9 @@ class FakeAnswerProvider:
         self.calls.append((system, user))
         return self.response
 
+    def close(self) -> None:
+        """测试替身无资源可释放。"""
+
 
 def test_context_packer_assigns_deterministic_ids_and_preserves_order() -> None:
     packed = ContextPacker().pack([result("b"), result("a")])
