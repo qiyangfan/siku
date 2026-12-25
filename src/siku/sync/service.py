@@ -14,7 +14,7 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from siku.ingest import IngestError, IngestReport
@@ -48,13 +48,17 @@ _IO_CHUNK = 1024 * 1024
 IngestHandler = Callable[[Path, Path], IngestReport]
 
 
+# 与 api 层 ItemStatus、前端词表共用同一套六值，禁止发明新值。
+ScanStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
+
+
 @dataclass(frozen=True)
 class ScanOpResult:
     """一次扫描/清理动作的用户可读结果（对齐任务条目契约）。"""
 
     name: str
     path: str
-    status: str
+    status: ScanStatus
     detail: str | None = None
 
 
@@ -270,8 +274,8 @@ class SyncService:
                 ScanOpResult(
                     name=rename.new_path.name,
                     path=str(rename.new_path),
-                    status="skipped",
-                    detail="已识别为改名，仅更新登记，不重复入库。",
+                    status="updated",
+                    detail="已识别为改名，登记已更新，不重复入库。",
                 )
             )
 
@@ -289,7 +293,7 @@ class SyncService:
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
+                    status="updated",
                     detail="来源文件已恢复，缺失标记已解除。",
                 )
             )
@@ -312,8 +316,8 @@ class SyncService:
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
-                    detail="来源文件已消失，文档已标记缺失；磁盘内容保留至显式清理。",
+                    status="removed",
+                    detail="来源文件已消失，已标记缺失待清理；磁盘内容保留至显式清理。",
                 )
             )
 
@@ -338,8 +342,8 @@ class SyncService:
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
-                    detail="内容未变，已刷新检测缓存。",
+                    status="updated",
+                    detail="内容未变，仅刷新检测元数据。",
                 )
             )
 

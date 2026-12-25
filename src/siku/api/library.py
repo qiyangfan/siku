@@ -414,7 +414,7 @@ class LibraryJobManager:
                 _JobItem(
                     name=result.name,
                     path=result.path,
-                    status=result.status,  # type: ignore[arg-type]
+                    status=result.status,
                     detail=result.detail,
                 )
             )

@@ -33,6 +33,17 @@ from siku.sync.service import (
     source_id_of_artifact,
 )
 
+# 与 LibrarySourceResponse.ingest_status 的字面量集保持一致；收敛 annotate 用。
+IngestStatus = Literal[
+    "ingested",
+    "stale",
+    "pending",
+    "ignored",
+    "missing",
+    "superseded",
+    "removing",
+]
+
 logger = logging.getLogger(__name__)
 
 
@@ -125,7 +136,7 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
     )
     document = _read_document(ctx.vault / "notes" / f"{attachment.stem}.md", ctx.vault)
     if attachment.suffix.lower() not in ctx.whitelist:
-        ingest_status: str = "ignored"
+        ingest_status: IngestStatus = "ignored"
         index_status: Literal["indexed", "stale", "missing"] = "missing"
     else:
         ingest_status = (
@@ -163,7 +174,7 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
         source_hash=digest,
         source_id=source_id,
         removable=removable,
-        ingest_status=ingest_status,  # type: ignore[arg-type]
+        ingest_status=ingest_status,
         index_status=index_status,
         origin_path=(ctx.origins or {}).get(source_id or ""),
     )
