@@ -91,6 +91,8 @@ IngestHandler = Callable[[Path, Path], IngestReport]
 # 扫描执行体签名：(full, 槽外计划或 None, 观察者)。None 时由任务体自行生成计划。
 ScanRunner = Callable[[bool, list[SourcePlan] | None, ScanObserver], None]
 PurgeRunner = Callable[[ScanObserver], int]
+# 清理是否只涉及 user_removed 标记（无模型消减发布已完成，可跳过 embedding 索引同步）
+PurgeOnlyUserRemovalsProbe = Callable[[], bool]
 # 单来源确认移除执行体：返回是否完整收尾（False = 取消或可重试失败）
 RemoveRunner = Callable[[str, ScanObserver], bool]
 # 调度线程的槽外检测提供者
@@ -115,6 +117,7 @@ class _JobRunners:
     api_key_env: str
     scan: ScanRunner | None = None
     purge: PurgeRunner | None = None
+    purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None
     remove: RemoveRunner | None = None
     graph_refresh: GraphRefreshRunner | None = None
 
@@ -184,6 +187,7 @@ class LibraryJobManager:
         api_key_env: str,
         scan_runner: ScanRunner | None = None,
         purge_runner: PurgeRunner | None = None,
+        purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None,
         remove_runner: RemoveRunner | None = None,
         graph_refresh_runner: GraphRefreshRunner | None = None,
     ) -> None:
@@ -194,6 +198,7 @@ class LibraryJobManager:
             api_key_env=api_key_env,
             scan=scan_runner,
             purge=purge_runner,
+            purge_only_user_removals=purge_only_user_removals,
             remove=remove_runner,
             graph_refresh=graph_refresh_runner,
         )
@@ -595,10 +600,9 @@ class LibraryJobManager:
         if purge_runner is None:
             raise RuntimeError("purge runner is not configured")
         # user_removed 已由无模型消减发布完成，跳过需要 embedding 的索引同步。
-        only_user_removals = self._targets.registry is not None and all(
-            tombstone.reason == "user_removed"
-            for tombstone in self._targets.registry.list_tombstones().values()
-        )
+        # 判定逻辑在 sync 层（purge_only_user_removals），API 层不读登记表做策略。
+        probe = self._runners.purge_only_user_removals
+        only_user_removals = probe is not None and probe()
         try:
             purge_runner(_JobObserver(self, job))
         except Exception as exc:

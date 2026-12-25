@@ -206,6 +206,18 @@ class SyncService:
                 return True
         return False
 
+    def purge_only_user_removals(self) -> bool:
+        """当前全部已标记来源是否都为 user_removed（无模型消减发布已完成）。
+
+        未登记来源（registry 为 None 的部署形态不可能出现于此，防御性返回 False）；
+        无任何标记时返回 True（``all()`` 空集语义），与既有判定保持一致。
+        清理任务体据此跳过需要 embedding 的索引同步。
+        """
+        return all(
+            tombstone.reason == USER_REMOVED_REASON
+            for tombstone in self._registry.list_tombstones().values()
+        )
+
     def execute_cycle(self, plans: list[SourcePlan], observer: ScanObserver) -> None:
         """在任务槽内执行计划；先补移中断的检疫移位，并丢弃陈旧计划。
 
