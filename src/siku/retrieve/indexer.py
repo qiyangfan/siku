@@ -23,7 +23,8 @@ from siku.retrieve.errors import (
     RetrievalError,
 )
 from siku.retrieve.index_artifacts import (
-    commit_markers_match,
+    copy_sources_between_stores,
+    ensure_commit_consistency,
     remove_staged_artifacts,
     replace_staged_pair,
     staged_artifact_paths,
@@ -52,7 +53,6 @@ from siku.retrieve.tokenizer import TOKENIZER_VERSION, ensure_fts5_available, to
 from siku.retrieve.vector_store import (
     LanceVectorStore,
     VectorRow,
-    read_commit_marker,
     write_commit_marker,
 )
 
@@ -89,14 +89,7 @@ def _classify_sources(
 
 
 def _check_commit_consistency(index: SqliteIndex, vectors_dir: Path) -> None:
-    db_commit = index.get_meta("vectors_commit")
-    vectors_commit = read_commit_marker(vectors_dir) if vectors_dir.is_dir() else None
-    if not commit_markers_match(db_commit, vectors_commit):
-        raise IndexCorruptError(
-            "Index metadata and vector store commit markers do not match; "
-            "the index is in an inconsistent state. "
-            "Run 'siku index --rebuild' to regenerate it."
-        )
+    ensure_commit_consistency(index, vectors_dir)
 
 
 def ensure_index_text_version(index: SqliteIndex) -> None:
@@ -110,7 +103,7 @@ def ensure_index_text_version(index: SqliteIndex) -> None:
         )
 
 
-def _check_model_metadata(
+def check_model_metadata(
     index: SqliteIndex,
     provider: EmbeddingProvider,
     tokenizer_version: str,
@@ -182,22 +175,13 @@ def _reuse_unchanged_sources(
     unchanged: Sequence[DocumentRecord],
 ) -> int:
     """把未变来源的 chunk/FTS/向量整体搬运到临时索引，返回复用块数。"""
-    unchanged_ids = [document.source_id for document in unchanged]
-    tmp_index.copy_sources_from(old_index, unchanged_ids)
-    old_vectors = LanceVectorStore.open(final_vectors)
-    try:
-        reused_chunks = old_index.chunks_of_sources(unchanged_ids)
-        reused_rows = old_vectors.rows_for_chunks({chunk.chunk_id for chunk in reused_chunks})
-        if len(reused_rows) != len(reused_chunks):
-            raise IndexCorruptError(
-                "Vector store is missing rows for unchanged chunks "
-                f"({len(reused_rows)} of {len(reused_chunks)} present); "
-                "run 'siku index --rebuild' to regenerate the index."
-            )
-        tmp_vector_store.add_rows(reused_rows)
-        return len(reused_chunks)
-    finally:
-        old_vectors.close()
+    return copy_sources_between_stores(
+        old_index,
+        final_vectors,
+        tmp_index,
+        tmp_vector_store,
+        [document.source_id for document in unchanged],
+    )
 
 
 def _upsert_fresh_sources(
@@ -313,7 +297,7 @@ def sync_index(
         # 一致性校验纳入同一 try/finally：校验失败也必须释放 old_index 连接
         if old_index is not None:
             ensure_index_text_version(old_index)
-            _check_model_metadata(old_index, embedding_provider, TOKENIZER_VERSION)
+            check_model_metadata(old_index, embedding_provider, TOKENIZER_VERSION)
             _check_commit_consistency(old_index, final_vectors)
 
         old_manifest = old_index.source_manifest() if old_index is not None else {}
