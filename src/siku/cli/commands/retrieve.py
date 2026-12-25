@@ -37,7 +37,12 @@ from siku.retrieve.errors import (
     EvaluationError,
     RetrievalError,
 )
-from siku.retrieve.evaluation import CaseResult, EvaluationReport
+from siku.retrieve.evaluation import (
+    PROVIDER_KIND_API,
+    PROVIDER_KIND_RERANK_NONE,
+    CaseResult,
+    EvaluationReport,
+)
 from siku.retrieve.models import INDEX_TEXT_VERSION, SearchOptions, SearchResult
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
 from siku.retrieve.service import SearchService
@@ -258,7 +263,7 @@ def _run_evaluation(
                 top_k=options.top_k,
                 candidate_k=options.candidate_k,
                 rrf_k=options.rrf_k,
-                provider_kind="api" if rerank_active else "rerank-none",
+                provider_kind=PROVIDER_KIND_API if rerank_active else PROVIDER_KIND_RERANK_NONE,
                 embedding_base_url_host=base_url_host(embedding_channel.base_url),
                 reranker_base_url_host=(
                     base_url_host(rerank_channel.base_url) if rerank_channel else None
