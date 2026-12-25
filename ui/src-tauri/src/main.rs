@@ -5,7 +5,7 @@
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,8 +14,8 @@ use tauri::{Emitter, Manager, WindowEvent};
 
 /// 健康检查总超时；覆盖首次启动的自解压与冷启动。
 const HEALTH_TIMEOUT_SECS: u64 = 60;
-/// 单次探测超时与轮询间隔。
-const HEALTH_REQUEST_TIMEOUT_SECS: u64 = 2;
+/// 单次探测超时与轮询间隔；与前端 api.ts 的 `HEALTH_REQUEST_TIMEOUT_MS` 保持一致。
+const HEALTH_REQUEST_TIMEOUT_SECS: u64 = 3;
 const HEALTH_POLL_INTERVAL_MS: u64 = 250;
 /// 运行期检查间隔与故障阈值；短暂抖动不触发恢复页。
 const MONITOR_INTERVAL_SECS: u64 = 2;
@@ -60,12 +60,26 @@ struct LifecycleTracker {
     idle: Condvar,
 }
 
+/// 锁被毒化时恢复 guard：本文件所有锁持有者都不携带不变量被破坏的状态，
+/// panic 后继续运行是安全的，恢复语义与逐处 `poisoned.into_inner()` 一致。
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// 条件变量等待被毒化时同样恢复 guard，与 `lock_unpoisoned` 的恢复语义一致。
+fn wait_unpoisoned<'a, T>(idle: &'a Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    match idle.wait(guard) {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
 impl LifecycleTracker {
     fn register(self: &Arc<Self>) -> LifecycleWorker {
-        let mut active_workers = match self.active_workers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut active_workers = lock_unpoisoned(&self.active_workers);
         *active_workers = active_workers
             .checked_add(1)
             .expect("lifecycle worker count exhausted");
@@ -75,15 +89,9 @@ impl LifecycleTracker {
     }
 
     fn wait_for_idle(&self) {
-        let mut active_workers = match self.active_workers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut active_workers = lock_unpoisoned(&self.active_workers);
         while *active_workers > 0 {
-            active_workers = match self.idle.wait(active_workers) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            active_workers = wait_unpoisoned(&self.idle, active_workers);
         }
     }
 }
@@ -94,10 +102,7 @@ struct LifecycleWorker {
 
 impl Drop for LifecycleWorker {
     fn drop(&mut self) {
-        let mut active_workers = match self.tracker.active_workers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut active_workers = lock_unpoisoned(&self.tracker.active_workers);
         *active_workers = active_workers
             .checked_sub(1)
             .expect("lifecycle worker count underflow");
@@ -475,10 +480,7 @@ fn assign_sidecar_to_job(
 
 fn next_startup_generation(app: &tauri::AppHandle) -> Option<(u64, LifecycleWorker)> {
     let state = app.state::<SidecarState>();
-    let mut registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut registry = lock_unpoisoned(&state.registry);
     let generation = registry.next_generation()?;
     let worker = state.lifecycle.register();
     Some((generation, worker))
@@ -486,10 +488,7 @@ fn next_startup_generation(app: &tauri::AppHandle) -> Option<(u64, LifecycleWork
 
 fn register_monitor_worker(app: &tauri::AppHandle, generation: u64) -> Option<LifecycleWorker> {
     let state = app.state::<SidecarState>();
-    let registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let registry = lock_unpoisoned(&state.registry);
     if registry.closing || !registry.is_current(generation) {
         return None;
     }
@@ -503,28 +502,19 @@ fn wait_for_lifecycle_workers(app: &tauri::AppHandle) {
 
 fn begin_shutdown(app: &tauri::AppHandle) -> Option<u64> {
     let state = app.state::<SidecarState>();
-    let mut registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut registry = lock_unpoisoned(&state.registry);
     registry.try_begin_shutdown()
 }
 
 fn is_current_generation(app: &tauri::AppHandle, generation: u64) -> bool {
     let state = app.state::<SidecarState>();
-    let registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let registry = lock_unpoisoned(&state.registry);
     registry.is_current(generation)
 }
 
 fn emit_startup_event(app: &tauri::AppHandle, generation: u64, event: StartupEvent) -> bool {
     let state = app.state::<SidecarState>();
-    let registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let registry = lock_unpoisoned(&state.registry);
     if !registry.is_current(generation) {
         return false;
     }
@@ -536,10 +526,7 @@ fn emit_startup_event(app: &tauri::AppHandle, generation: u64, event: StartupEve
 fn stop_previous_sidecar(app: &tauri::AppHandle, generation: u64) -> bool {
     let process = {
         let state = app.state::<SidecarState>();
-        let mut registry = match state.registry.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut registry = lock_unpoisoned(&state.registry);
         if !registry.is_current(generation) {
             return false;
         }
@@ -555,10 +542,7 @@ fn stop_previous_sidecar(app: &tauri::AppHandle, generation: u64) -> bool {
 fn stop_sidecar_generation(app: &tauri::AppHandle, generation: u64) -> bool {
     let process = {
         let state = app.state::<SidecarState>();
-        let mut registry = match state.registry.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut registry = lock_unpoisoned(&state.registry);
         registry.take_generation(generation)
     };
     if let Some(process) = process {
@@ -571,10 +555,7 @@ fn stop_sidecar_generation(app: &tauri::AppHandle, generation: u64) -> bool {
 fn install_sidecar(app: &tauri::AppHandle, generation: u64, process: SidecarProcess) -> bool {
     let previous = {
         let state = app.state::<SidecarState>();
-        let mut registry = match state.registry.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut registry = lock_unpoisoned(&state.registry);
         match registry.install_if_current(generation, process) {
             Ok(previous) => previous,
             Err(process) => {
@@ -588,6 +569,52 @@ fn install_sidecar(app: &tauri::AppHandle, generation: u64, process: SidecarProc
         terminate_sidecar(previous);
     }
     true
+}
+
+/// 锁内探测 sidecar 进程的三态结果：决定持有线程本轮走回收、继续探测还是立即退役。
+enum ProcessProbe {
+    /// 进程已退出（exited=true）或状态不明（exited=false），已取走登记，交调用方回收进程树
+    Reap {
+        exited: bool,
+        process: SidecarProcess,
+    },
+    /// 进程仍存活，继续本轮健康探测
+    Alive,
+    /// 代际已失效或进程登记缺失，线程立即退役
+    Retire,
+}
+
+/// 锁内复核代际并探测 sidecar 进程；已退出或状态不明时取走进程交调用方回收。
+fn reap_exited_process(app: &tauri::AppHandle, generation: u64) -> ProcessProbe {
+    let state = app.state::<SidecarState>();
+    let mut registry = lock_unpoisoned(&state.registry);
+    if !registry.is_current(generation) {
+        return ProcessProbe::Retire;
+    }
+    let Some(process) = registry.process.as_mut() else {
+        return ProcessProbe::Retire;
+    };
+    if process.generation != generation {
+        return ProcessProbe::Retire;
+    }
+    let status = process.child.try_wait();
+    match status {
+        Ok(Some(_)) => match registry.process.take() {
+            Some(process) => ProcessProbe::Reap {
+                exited: true,
+                process,
+            },
+            None => ProcessProbe::Retire,
+        },
+        Err(_) => match registry.process.take() {
+            Some(process) => ProcessProbe::Reap {
+                exited: false,
+                process,
+            },
+            None => ProcessProbe::Retire,
+        },
+        Ok(None) => ProcessProbe::Alive,
+    }
 }
 
 /// 应用退出兜底：回收当前已登记的 sidecar。
@@ -742,43 +769,25 @@ fn wait_for_health(app: &tauri::AppHandle, generation: u64, port: u16, shell_pag
             // 新一轮启动已接管，本轮立即退役
             return;
         }
-        let process_status = {
-            let state = app.state::<SidecarState>();
-            let mut registry = match state.registry.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !registry.is_current(generation) {
+        match reap_exited_process(app, generation) {
+            ProcessProbe::Reap { exited, process } => {
+                // 回收整棵进程树；Windows 同时释放 Job Object 句柄。
+                terminate_sidecar(process);
+                if exited {
+                    emit(StartupEvent::Failed {
+                        message:
+                            "本地服务启动后立即退出，请查看数据目录中的 sidecar 日志，或重新启动。"
+                                .to_string(),
+                    });
+                } else {
+                    emit(StartupEvent::Failed {
+                        message: "无法确认本地服务状态，请重新启动。".to_string(),
+                    });
+                }
                 return;
             }
-            let Some(process) = registry.process.as_mut() else {
-                return;
-            };
-            if process.generation != generation {
-                return;
-            }
-            let status = process.child.try_wait();
-            match status {
-                Ok(Some(_status)) => registry.process.take().map(|process| (true, process)),
-                Err(_) => registry.process.take().map(|process| (false, process)),
-                Ok(None) => None,
-            }
-        };
-        if let Some((exited, process)) = process_status {
-            // 回收整棵进程树；Windows 同时释放 Job Object 句柄。
-            terminate_sidecar(process);
-            if exited {
-                emit(StartupEvent::Failed {
-                    message:
-                        "本地服务启动后立即退出，请查看数据目录中的 sidecar 日志，或重新启动。"
-                            .to_string(),
-                });
-            } else {
-                emit(StartupEvent::Failed {
-                    message: "无法确认本地服务状态，请重新启动。".to_string(),
-                });
-            }
-            return;
+            ProcessProbe::Retire => return,
+            ProcessProbe::Alive => {}
         }
         // 要求响应体是 siku 健康形状（{"status":"ok",...}），避免把占用端口的其他服务当成 siku。
         let healthy = health_is_ok(&agent, &health_url);
@@ -825,35 +834,17 @@ fn monitor_sidecar(
             return;
         }
 
-        let process_status = {
-            let state = app.state::<SidecarState>();
-            let mut registry = match state.registry.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if !registry.is_current(generation) {
+        match reap_exited_process(app, generation) {
+            ProcessProbe::Reap { process, .. } => {
+                // 已退出和状态不明都需释放持有的进程树句柄，避免遗留启动器或子进程。
+                terminate_sidecar(process);
+                if is_current_generation(app, generation) {
+                    show_recovery_page(app, generation, shell_page_url);
+                }
                 return;
             }
-            let Some(process) = registry.process.as_mut() else {
-                return;
-            };
-            if process.generation != generation {
-                return;
-            }
-            let status = process.child.try_wait();
-            match status {
-                Ok(Some(_)) | Err(_) => registry.process.take(),
-                Ok(None) => None,
-            }
-        };
-
-        if let Some(process) = process_status {
-            // 已退出和状态不明都需释放持有的进程树句柄，避免遗留启动器或子进程。
-            terminate_sidecar(process);
-            if is_current_generation(app, generation) {
-                show_recovery_page(app, generation, shell_page_url);
-            }
-            return;
+            ProcessProbe::Retire => return,
+            ProcessProbe::Alive => {}
         }
 
         if health_is_ok(&agent, health_url) {
@@ -915,10 +906,7 @@ fn recovery_page_url(shell_page_url: &str) -> String {
 
 fn show_recovery_page(app: &tauri::AppHandle, generation: u64, shell_page_url: &str) {
     let state = app.state::<SidecarState>();
-    let registry = match state.registry.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let registry = lock_unpoisoned(&state.registry);
     if !registry.is_current(generation) {
         return;
     }
