@@ -158,7 +158,11 @@ class SyncService:
     # ---- 扫描周期 ----
 
     def plan_cycle(self, full: bool = False) -> list[SourcePlan]:
-        """只读检测并生成计划，不修改 vault；检疫移位由 `execute_cycle` 在槽内执行。"""
+        """只读检测并生成计划，不修改 vault 也不写登记库。
+
+        扫描时间（last_scan_at）在计划被 `execute_cycle` 真正执行成功后才登记，
+        被丢弃的陈旧计划与被取消的执行不会污染扫描时间。
+        """
         plans: list[SourcePlan] = []
         for source in self._registry.list_sources():
             if not source.enabled:
@@ -169,7 +173,6 @@ class SyncService:
                 whitelist=self._whitelist,
                 full=full,
             )
-            self._registry.record_scan(source.id)
             plans.append(plan)
         return plans
 
@@ -189,6 +192,7 @@ class SyncService:
         """在任务槽内执行计划；先补移中断的检疫移位，并丢弃陈旧计划。
 
         槽外形成的计划不是执行授权：执行前重验来源仍登记且启用，否则整组丢弃。
+        计划执行成功后登记扫描时间（`plan_cycle` 本身不写库）。
         """
         self._reconcile_superseded()
         plans = self._drop_stale_plans(plans)
@@ -196,6 +200,7 @@ class SyncService:
         for plan in plans:
             if not self._run_plan(plan, observer):
                 return
+            self._registry.record_scan(plan.source_id)
 
     def _drop_stale_plans(self, plans: list[SourcePlan]) -> list[SourcePlan]:
         registered = {source.id: source.enabled for source in self._registry.list_sources()}
