@@ -21,7 +21,7 @@ from siku.cli.app import (
     EmbeddingModelOpt,
     app,
 )
-from siku.cli.core import cli_write_guard, close_quietly, embedding_component, fail
+from siku.cli.core import cli_write_guard, embedding_component, fail
 from siku.extractors import suffix_whitelist
 from siku.graph.refresh import (
     llm_extractor_factory,
@@ -141,7 +141,7 @@ def scan(
         fail(f"扫描执行失败: {exc}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
     _echo_scan_summary(observer, report)
 
 

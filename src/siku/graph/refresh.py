@@ -119,9 +119,7 @@ def maybe_refresh_graph(
             )
         result: GraphBuildResult = build_graph(vault, data_dir, extractor, rebuild=False)
     finally:
-        close = getattr(extractor, "close", None)
-        if callable(close):
-            close()
+        extractor.close()
     return GraphRefreshOutcome(
         refreshed=True,
         code="refreshed",

@@ -108,12 +108,6 @@ def announce_supply_channels(
     )
 
 
-def close_quietly(resource: object) -> None:
-    close = getattr(resource, "close", None)
-    if callable(close):
-        close()
-
-
 @contextmanager
 def cli_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
     """CLI 面守卫：忙时按 CLI 口径报错退出。

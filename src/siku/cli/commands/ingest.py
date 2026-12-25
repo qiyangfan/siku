@@ -21,7 +21,7 @@ from siku.cli.app import (
     EmbeddingModelOpt,
     app,
 )
-from siku.cli.core import cli_write_guard, close_quietly, embedding_component, fail
+from siku.cli.core import cli_write_guard, embedding_component, fail
 from siku.ingest import IngestError, ingest_path
 from siku.model_supply import ChannelValues, channel_slug
 from siku.retrieve.errors import (
@@ -81,7 +81,7 @@ def index(
         fail(f"索引失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
     channel_label = channel_slug(
         embedding_channel.base_url, embedding_channel.model, rerank_active=False
     )

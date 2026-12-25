@@ -130,10 +130,9 @@ class SearchService:
 
     def close(self) -> None:
         """释放两个 provider 的连接池；索引与向量库在每次检索内开合。"""
-        for provider in (self._embedding, self._reranker):
-            release = getattr(provider, "close", None)
-            if callable(release):
-                release()
+        self._embedding.close()
+        if self._reranker is not None:
+            self._reranker.close()
 
     def search(self, query: str, options: SearchOptions | None = None) -> list[SearchResult]:
         """执行固定顺序的混合检索；合法但无命中的查询返回空列表。"""

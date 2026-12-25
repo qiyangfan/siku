@@ -27,7 +27,6 @@ from siku.cli.app import (
     app,
 )
 from siku.cli.core import (
-    close_quietly,
     embedding_component,
     fail,
     rerank_mode_text,
@@ -90,9 +89,9 @@ def search(
         fail(f"检索失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
         if reranker is not None:
-            close_quietly(reranker)
+            reranker.close()
     if json_output:
         typer.echo(
             json.dumps(
@@ -289,9 +288,9 @@ def _run_evaluation(
         fail(f"评测失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
         if reranker is not None:
-            close_quietly(reranker)
+            reranker.close()
 
 
 def _compare_against_baseline(

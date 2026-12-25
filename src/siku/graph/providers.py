@@ -61,6 +61,10 @@ class LlmProvider(Protocol):
         """执行一次补全；失败必须抛领域错误。"""
         ...
 
+    def close(self) -> None:
+        """释放底层连接资源；进程退出或装配点 finally 调用。"""
+        ...
+
 
 class HttpxLlmProvider:
     """多协议 LLM 通道（httpx 直连）。
