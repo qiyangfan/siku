@@ -507,7 +507,7 @@ class TestWriteMutex:
                     str(tmp_path / "whatever.md"), vault=vault, data_dir=data_dir
                 )
             elapsed = time.monotonic() - started
-            assert excinfo.value.code == "library_job_busy"
+            assert excinfo.value.code == "library_write_busy"
             assert elapsed >= WRITE_LOCK_TIMEOUT_SECS * 0.9
         finally:
             release.write_text("1", encoding="utf-8")

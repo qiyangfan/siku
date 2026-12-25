@@ -2,7 +2,7 @@
 
 siku（四库）——本地优先的个人知识库：丢入全部文档（PDF/Word/PPT/Excel/EPUB/HTML/Markdown），
 自动摄取为 Markdown 事实层，构建知识图谱与 LLM wiki，通过自然语言问答检索。
-选型总表见 `docs/architecture.md`（北极星）；每项决策的完整论证见 `docs/adr/`（ADR-0001~0009）。
+选型总表见 `docs/architecture.md`（北极星）；每项决策的完整论证见 `docs/adr/`（ADR-0001~0015）。
 本文是代码评审的基线；与根 `AGENTS.md` 铁律冲突时以 AGENTS.md 为准。
 
 ## 不可协商的红线

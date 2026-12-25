@@ -66,12 +66,13 @@ from siku.retrieve.errors import (
 # 文案面：命令行（有文件与参数语境）/ HTTP（只有「设置」页语境）
 ErrorSurface = Literal["cli", "http"]
 
-# 通道 token → 中文面标签（结构化字段驱动文案，不解析英文 message）
-_CHANNEL_LABELS: dict[str, str] = {"llm": "LLM", "embedding": "embedding", "rerank": "rerank"}
+# 通道 token → 中文面标签（结构化字段驱动文案，不解析英文 message）。
+CHANNEL_LABELS: dict[str, str] = {"llm": "LLM", "embedding": "embedding", "rerank": "rerank"}
 
 
-def _channel_label(channel: str) -> str:
-    return _CHANNEL_LABELS.get(channel, channel or "模型")
+def channel_label(channel: str) -> str:
+    """通道的面向用户标签；未知 token 原样返回，空值回退「模型」。"""
+    return CHANNEL_LABELS.get(channel, channel or "模型")
 
 
 @dataclass(frozen=True)
@@ -201,7 +202,7 @@ def _graph_artifacts_stale(exc: Exception, api_key_env: str, surface: ErrorSurfa
 def _model_credential(exc: Exception, api_key_env: str, surface: ErrorSurface) -> ErrorMapping:
     # 先于 ModelNotAvailableError 匹配，避免落入通用文案。
     credential = cast(ModelCredentialError, exc)
-    label = _channel_label(credential.channel)
+    label = channel_label(credential.channel)
     if surface == "http":
         return ErrorMapping(
             503,

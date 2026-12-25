@@ -12,7 +12,7 @@ siku（四库）——本地优先的个人知识库：丢入全部文档（PDF/
 
 | 层 | 位置 | 回答 | 变更方式 |
 |---|---|---|---|
-| 决策 | `docs/adr/`（ADR-0001~0008） | 为什么这么做 | 新增 ADR；旧的不删，只改状态 |
+| 决策 | `docs/adr/`（ADR-0001~0015） | 为什么这么做 | 新增 ADR；旧的不删，只改状态 |
 | 宪法 | `openspec/project.md` | 不可协商红线 6 条 + 工程口径 | 改条款须同步对应 ADR |
 | 契约 | `openspec/specs/` | 系统应如何行为 | change 的 deltas 归档时 sync 而入 |
 | 提案 | `openspec/changes/` | 这一步做什么/不做什么 | propose → apply → review → archive |

@@ -43,8 +43,14 @@ class IngestResponse(BaseModel):
 
 class SearchRequest(BaseModel):
     query: str
-    top_k: int = Field(default=SearchOptions.top_k, ge=1)
-    candidate_k: int = Field(default=SearchOptions.candidate_k, ge=1)
+    top_k: int = Field(default=SearchOptions.top_k, ge=1, le=MAX_TOP_K)
+    candidate_k: int = Field(default=SearchOptions.candidate_k, ge=1, le=MAX_CANDIDATE_K)
+
+    @model_validator(mode="after")
+    def validate_rank_limits(self) -> SearchRequest:
+        if self.top_k > self.candidate_k:
+            raise ValueError("top_k must not exceed candidate_k")
+        return self
 
 
 class SearchResultResponse(BaseModel):
@@ -374,7 +380,7 @@ class LibraryRemoveRequest(BaseModel):
     """按来源 ID 确认移除；不接受文件路径。"""
 
     source_id: str
-    confirmed: bool = False
+    confirm: bool = False
 
 
 class NoteSummaryResponse(BaseModel):
