@@ -13,6 +13,9 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
+from siku.sync.registry import SyncRegistry, library_db_path
+from siku.sync.removal import ensure_library_writable
+
 LOCK_DIR_NAME = ".siku"
 LOCK_FILE_NAME = "library.lock"
 
@@ -49,3 +52,21 @@ def library_write_lock(vault: Path, *, timeout: float = 0.0) -> Iterator[None]:
         yield
     finally:
         lock.release()
+
+
+# 各消费面写命令的锁等待上限：正常交接够用，真冲突时快速报忙。
+# CLI、MCP、HTTP 三面同值；忙文案与忙码分面定义，但语义同源。
+WRITE_LOCK_TIMEOUT_SECS = 2.0
+
+
+@contextmanager
+def library_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
+    """写命令的统一前置：跨进程写锁与中断移除的恢复；忙时抛 LibraryWriteBusyError。
+
+    CLI 面经 :func:`siku.cli.core.cli_write_guard` 把忙转成退出；MCP 面捕获后转
+    McpToolError。
+    """
+    with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+        if data_dir is not None:
+            ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        yield

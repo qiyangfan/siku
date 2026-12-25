@@ -31,7 +31,6 @@ from siku.api.reading import (
     graph_search,
     read_note_detail,
 )
-from siku.cli.core import library_write_guard
 from siku.graph.errors import GraphArtifactsMissingError, GraphStoreCorruptError
 from siku.graph.providers import DEFAULT_API_KEY_ENV, HttpxLlmProvider
 from siku.ingest import IngestError, ingest_path
@@ -52,7 +51,7 @@ from siku.retrieve.errors import (
 )
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.service import SearchService
-from siku.sync.locking import LibraryWriteBusyError
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard
 from siku.sync.registry import SyncRegistry, library_db_path
 
 logger = logging.getLogger(__name__)

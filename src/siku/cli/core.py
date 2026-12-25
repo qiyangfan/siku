@@ -32,9 +32,7 @@ from siku.retrieve.errors import (
     ModelNotAvailableError,
 )
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
-from siku.sync.registry import SyncRegistry, library_db_path
-from siku.sync.removal import ensure_library_writable
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard
 
 logger = logging.getLogger(__name__)
 
@@ -116,26 +114,12 @@ def close_quietly(resource: object) -> None:
         close()
 
 
-# 各消费面写命令的锁等待上限：正常交接够用，真冲突时快速报忙。
-# CLI、MCP、HTTP 三面同值；忙文案与忙码分面定义，但语义同源。
-WRITE_LOCK_TIMEOUT_SECS = 2.0
-
-
-@contextmanager
-def library_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
-    """写命令的统一前置：跨进程写锁与中断移除的恢复；忙时抛 LibraryWriteBusyError。
-
-    CLI 面经 :func:`cli_write_guard` 把忙转成退出；MCP 面捕获后转 McpToolError。
-    """
-    with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
-        if data_dir is not None:
-            ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
-        yield
-
-
 @contextmanager
 def cli_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
-    """CLI 面守卫：忙时按 CLI 口径报错退出。"""
+    """CLI 面守卫：忙时按 CLI 口径报错退出。
+
+    锁本体与守卫实现在 :mod:`siku.sync.locking`；CLI 面只做忙态转译。
+    """
     try:
         with library_write_guard(vault, data_dir):
             yield
