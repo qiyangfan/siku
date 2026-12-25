@@ -39,18 +39,6 @@ from siku.sync.removal import ensure_library_writable
 logger = logging.getLogger(__name__)
 
 
-def embedding_cli_values(
-    base_url: str | None, model: str | None, api_key_env: str | None
-) -> ChannelValues:
-    return ChannelValues(base_url=base_url, model=model, api_key_env=api_key_env)
-
-
-def rerank_cli_values(
-    base_url: str | None, model: str | None, api_key_env: str | None
-) -> ChannelValues:
-    return ChannelValues(base_url=base_url, model=model, api_key_env=api_key_env)
-
-
 def embedding_component(
     cli_values: ChannelValues, dimensions: int | None
 ) -> tuple[ResolvedChannel, EmbeddingProvider]:

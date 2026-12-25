@@ -29,10 +29,8 @@ from siku.cli.commands.watchdog import _run_with_stdin_watchdog
 from siku.cli.core import (
     announce_supply_channels,
     config_file_error_message,
-    embedding_cli_values,
     fail,
     llm_config_error_message,
-    rerank_cli_values,
 )
 from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
@@ -154,10 +152,12 @@ def serve(
         llm = None
     except ModelNotAvailableError as exc:
         fail(llm_config_error_message(exc), exc)
-    embedding_supply = embedding_cli_values(
-        embedding_base_url, embedding_model, embedding_api_key_env
+    embedding_supply = ChannelValues(
+        base_url=embedding_base_url, model=embedding_model, api_key_env=embedding_api_key_env
     )
-    rerank_supply = rerank_cli_values(rerank_base_url, rerank_model, rerank_api_key_env)
+    rerank_supply = ChannelValues(
+        base_url=rerank_base_url, model=rerank_model, api_key_env=rerank_api_key_env
+    )
     announce_supply_channels(embedding_supply, rerank_supply, llm)
     application = create_app(
         vault=resolved_vault,

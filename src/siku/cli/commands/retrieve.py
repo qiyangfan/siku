@@ -28,16 +28,12 @@ from siku.cli.app import (
 )
 from siku.cli.core import (
     close_quietly,
-    embedding_cli_values,
     embedding_component,
     fail,
-    rerank_cli_values,
     rerank_mode_text,
     reranker_component,
 )
-from siku.model_supply import (
-    channel_slug,
-)
+from siku.model_supply import ChannelValues, channel_slug
 from siku.retrieve.errors import (
     EvaluationError,
     RetrievalError,
@@ -75,12 +71,18 @@ def search(
     reranker: RerankerProvider | None = None
     try:
         _, embedding = embedding_component(
-            embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+            ChannelValues(
+                base_url=embedding_base_url,
+                model=embedding_model,
+                api_key_env=embedding_api_key_env,
+            ),
             embedding_dimensions,
         )
         _, reranker = reranker_component(
             reranker_mode,
-            rerank_cli_values(rerank_base_url, rerank_model, rerank_api_key_env),
+            ChannelValues(
+                base_url=rerank_base_url, model=rerank_model, api_key_env=rerank_api_key_env
+            ),
         )
         service = SearchService(data_dir, embedding, reranker)
         results = service.search(query, SearchOptions(top_k=top_k, candidate_k=candidate_k))
@@ -223,12 +225,18 @@ def _run_evaluation(
     try:
         cases = _load_golden_set(golden_set)
         embedding_channel, embedding = embedding_component(
-            embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+            ChannelValues(
+                base_url=embedding_base_url,
+                model=embedding_model,
+                api_key_env=embedding_api_key_env,
+            ),
             None,
         )
         rerank_channel, reranker = reranker_component(
             reranker_mode,
-            rerank_cli_values(rerank_base_url, rerank_model, rerank_api_key_env),
+            ChannelValues(
+                base_url=rerank_base_url, model=rerank_model, api_key_env=rerank_api_key_env
+            ),
         )
         service = SearchService(data_dir, embedding, reranker)
         options = SearchOptions()

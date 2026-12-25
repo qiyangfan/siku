@@ -21,19 +21,14 @@ from siku.cli.app import (
     EmbeddingModelOpt,
     app,
 )
-from siku.cli.core import (
-    cli_write_guard,
-    close_quietly,
-    embedding_cli_values,
-    embedding_component,
-    fail,
-)
+from siku.cli.core import cli_write_guard, close_quietly, embedding_component, fail
 from siku.extractors import suffix_whitelist
 from siku.graph.refresh import (
     llm_extractor_factory,
     maybe_refresh_graph,
 )
 from siku.ingest import ingest_path
+from siku.model_supply import ChannelValues
 from siku.retrieve.errors import (
     RetrievalError,
 )
@@ -157,7 +152,9 @@ def _build_scan_embedding(
     embedding_dimensions: int | None,
 ) -> EmbeddingProvider:
     _channel, embedding = embedding_component(
-        embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+        ChannelValues(
+            base_url=embedding_base_url, model=embedding_model, api_key_env=embedding_api_key_env
+        ),
         embedding_dimensions,
     )
     return embedding
