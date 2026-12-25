@@ -40,6 +40,7 @@ from siku.retrieve.errors import (
     ModelNotAvailableError,
 )
 from siku.retrieve.providers import base_url_host
+from siku.retrieve.service import SearchService
 
 logger = logging.getLogger(__name__)
 
@@ -558,3 +559,37 @@ def channel_slug(base_url: str, model: str, *, rerank_active: bool) -> str:
     model_label = re.sub(r"[^a-zA-Z0-9]+", "-", model).strip("-").lower()
     suffix = "-rerank" if rerank_active else ""
     return f"{host_label}-{model_label}{suffix}"
+
+
+def build_search_service(
+    embedding_supply: ChannelValues | None,
+    rerank_supply: ChannelValues | None,
+    data_dir: Path,
+    dimensions: int | None = None,
+) -> SearchService:
+    """装配检索服务：解析 embedding → rerank 缺配按 none 兜底 → 构造 SearchService。
+
+    embedding 通道不可用（``ModelNotAvailableError``）直接抛出，由调用方转为入口层
+    错误；rerank 通道不可用按 ``reranker=None`` 处理（与 CLI ``_reranker_component``
+    同口径）。SearchService 构造失败时关闭已建 embedding provider，避免连接泄漏。
+    """
+    embedding_channel = resolve_embedding_channel(embedding_supply)
+    embedding = build_embedding_provider(embedding_channel, dimensions=dimensions)
+    reranker = None
+    try:
+        try:
+            rerank_channel = resolve_rerank_channel(rerank_supply)
+        except ModelNotAvailableError:
+            rerank_channel = None
+        if rerank_channel is not None:
+            reranker = build_reranker_provider(rerank_channel)
+        return SearchService(data_dir, embedding, reranker)
+    except Exception:
+        embedding.close()
+        raise
+
+
+def build_answer_provider(llm_supply: ChannelValues | None) -> HttpxLlmProvider:
+    """解析 LLM 通道并构建问答 provider；全部入口层共用的单一路径。"""
+    channel = resolve_llm_channel(llm_supply)
+    return build_llm_provider(channel)
