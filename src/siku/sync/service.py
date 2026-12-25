@@ -577,6 +577,7 @@ class SyncService:
         ``source_ids=None`` 处理全部已标记来源，传入集合时只处理选定来源。
         ``user_removed`` 必须走完整收尾（文件、索引消减、快照失效）后才清除标记。
         删除失败时保留 tombstone 供重试。
+        本路径不保证索引即时消减：索引侧的最终一致依赖后续 ``sync_index``。
         """
         tombstones = self._registry.list_tombstones()
         if source_ids is None:
