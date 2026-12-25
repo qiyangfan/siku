@@ -259,31 +259,44 @@ class LibraryJobManager:
 
     # -- 公开接口（HTTP 端点调用） --
 
-    def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
+    def _begin_job(
+        self,
+        *,
+        kind: JobKind,
+        runner: Callable[..., None],
+        phase: JobPhase = "ingesting",
+        progress: _JobProgress | None = None,
+        staged: list[Path] | None = None,
+        args: tuple[object, ...] = (),
+    ) -> LibraryJobResponse:
+        """五个 start_* 入口的统一骨架：建任务 → 占槽 → 取写锁 → 落终态前先应答。
+
+        锁顺序（manager 锁 → 进程写锁）、事件创建与应答时机与拆分前逐字一致；
+        spawn 在锁外进行，请求线程不等待任务体执行。
+        """
         with self._lock:
             self._raise_if_busy()
             self._acquire_write_lock()
             job = _Job(
-                job_id=uuid4().hex, kind="ingest", progress=_JobProgress(total=len(staged_paths))
+                job_id=uuid4().hex, kind=kind, phase=phase, progress=progress or _JobProgress()
             )
             self._job = job
-            self._staged = list(staged_paths)
+            self._staged = list(staged) if staged is not None else []
             self._cancel = threading.Event()
             response = self._to_response(job)
-        self._spawn(self._run_ingest, job)
+        self._spawn(runner, job, *args)
         return response
 
+    def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
+        return self._begin_job(
+            kind="ingest",
+            runner=self._run_ingest,
+            progress=_JobProgress(total=len(staged_paths)),
+            staged=staged_paths,
+        )
+
     def start_rebuild(self) -> LibraryJobResponse:
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="rebuild")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_rebuild, job)
-        return response
+        return self._begin_job(kind="rebuild", runner=self._run_rebuild)
 
     def start_scan(
         self, *, full: bool = False, plans: list[SourcePlan] | None = None
@@ -295,16 +308,12 @@ class LibraryJobManager:
         """
         if self._runners.scan is None:
             raise RuntimeError("scan runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="scan", phase="scanning")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_scan, job, full, plans)
-        return response
+        return self._begin_job(
+            kind="scan",
+            runner=self._run_scan,
+            phase="scanning",
+            args=(full, plans),
+        )
 
     def try_start_scan(self, *, full: bool = False, plans: list[SourcePlan] | None = None) -> bool:
         """槽空闲时启动自动扫描；忙时跳过本轮。"""
@@ -320,36 +329,19 @@ class LibraryJobManager:
         """物理清理全部已标记文档；唯一删除路径，端点层已强制确认标记。"""
         if self._runners.purge is None:
             raise RuntimeError("purge runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="purge", phase="purging")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_purge, job)
-        return response
+        return self._begin_job(kind="purge", runner=self._run_purge, phase="purging")
 
     def start_remove(self, source_id: str) -> LibraryJobResponse:
         """单来源确认移除任务；资格由端点层预判，任务体取得写锁后复核。"""
         if self._runners.remove is None:
             raise RuntimeError("remove runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(
-                job_id=uuid4().hex,
-                kind="remove",
-                phase="purging",
-                progress=_JobProgress(total=1),
-            )
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_remove, job, source_id)
-        return response
+        return self._begin_job(
+            kind="remove",
+            runner=self._run_remove,
+            phase="purging",
+            progress=_JobProgress(total=1),
+            args=(source_id,),
+        )
 
     def snapshot(self, job_id: str) -> LibraryJobResponse | None:
         with self._lock:
@@ -369,6 +361,13 @@ class LibraryJobManager:
             return self._to_response(job)
 
     # -- 内部实现 --
+
+    def _fail_job(self, job: _Job, message: str) -> None:
+        """任务失败收尾：置 failed 终态、清当前条目并记录错误文案。"""
+        with self._lock:
+            job.state = "failed"
+            job.progress.current = None
+            job.result.error = message
 
     def _raise_if_busy(self) -> None:
         if self._job is not None and self._job.state == "running":
@@ -456,9 +455,7 @@ class LibraryJobManager:
             message = map_domain_error(
                 exc, api_key_env=self._runners.api_key_env, surface="http"
             ).message
-            with self._lock:
-                job.state = "failed"
-                job.result.error = message
+            self._fail_job(job, message)
             return
         if not rebuild:
             self._refresh_graph_after_index(job, cancelled=cancelled)
@@ -577,10 +574,7 @@ class LibraryJobManager:
             logger.debug(
                 "library scan job failed: error_class=%s", type(exc).__name__, exc_info=True
             )
-            with self._lock:
-                job.state = "failed"
-                job.progress.current = None
-                job.result.error = "扫描执行失败：请查看服务日志后重试；已完成的动作保持有效。"
+            self._fail_job(job, "扫描执行失败：请查看服务日志后重试；已完成的动作保持有效。")
             return
         if self._cancel.is_set():
             with self._lock:
@@ -636,12 +630,10 @@ class LibraryJobManager:
                 type(exc).__name__,
                 exc_info=True,
             )
-            with self._lock:
-                job.state = "failed"
-                job.progress.current = None
-                job.result.error = map_domain_error(
-                    exc, api_key_env=self._runners.api_key_env, surface="http"
-                ).message
+            message = map_domain_error(
+                exc, api_key_env=self._runners.api_key_env, surface="http"
+            ).message
+            self._fail_job(job, message)
             return
         with self._lock:
             job.progress.current = None

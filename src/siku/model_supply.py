@@ -452,6 +452,27 @@ def _llm_env_fallback_from_merged(merged: ChannelValues) -> ResolvedChannel | No
     )
 
 
+def _resolve_api_channel(
+    channel: str,
+    flag_hint: str,
+    section: ChannelValues,
+    env_settings: type[BaseSettings],
+    cli: ChannelValues | None,
+    config_path: Path | None,
+) -> ResolvedChannel:
+    """embedding/rerank 通道的公共解析骨架：合并分层、拒绝协议、缺失报指引。"""
+    merged = _resolve_channel(section, env_settings, cli)
+    _reject_channel_protocol(channel, merged.protocol)
+    if not merged.base_url or not merged.model:
+        raise ModelNotAvailableError(_channel_guidance(channel, flag_hint, config_path))
+    return ResolvedChannel(
+        base_url=merged.base_url,
+        model=merged.model,
+        api_key=merged.api_key,
+        api_key_env=merged.api_key_env,
+    )
+
+
 def resolve_embedding_channel(
     cli: ChannelValues | None = None,
     *,
@@ -460,17 +481,13 @@ def resolve_embedding_channel(
 ) -> ResolvedChannel:
     """解析 embedding 通道；必需值全层缺失时报配置指引错误，不回退内置端点。"""
     supply = config if config is not None else load_config(config_path)
-    merged = _resolve_channel(supply.embedding, EmbeddingEnvSettings, cli)
-    _reject_channel_protocol("embedding", merged.protocol)
-    if not merged.base_url or not merged.model:
-        raise ModelNotAvailableError(
-            _channel_guidance("embedding", "--embedding-base-url / --embedding-model", config_path)
-        )
-    return ResolvedChannel(
-        base_url=merged.base_url,
-        model=merged.model,
-        api_key=merged.api_key,
-        api_key_env=merged.api_key_env,
+    return _resolve_api_channel(
+        "embedding",
+        "--embedding-base-url / --embedding-model",
+        supply.embedding,
+        EmbeddingEnvSettings,
+        cli,
+        config_path,
     )
 
 
@@ -482,17 +499,13 @@ def resolve_rerank_channel(
 ) -> ResolvedChannel:
     """解析 rerank 通道；仅在使用 rerank API 模式时调用，缺失同样报配置指引。"""
     supply = config if config is not None else load_config(config_path)
-    merged = _resolve_channel(supply.rerank, RerankEnvSettings, cli)
-    _reject_channel_protocol("rerank", merged.protocol)
-    if not merged.base_url or not merged.model:
-        raise ModelNotAvailableError(
-            _channel_guidance("rerank", "--rerank-base-url / --rerank-model", config_path)
-        )
-    return ResolvedChannel(
-        base_url=merged.base_url,
-        model=merged.model,
-        api_key=merged.api_key,
-        api_key_env=merged.api_key_env,
+    return _resolve_api_channel(
+        "rerank",
+        "--rerank-base-url / --rerank-model",
+        supply.rerank,
+        RerankEnvSettings,
+        cli,
+        config_path,
     )
 
 
