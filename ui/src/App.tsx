@@ -32,17 +32,12 @@ import {
 import {
   askQuestion,
   checkHealth,
-  getNote,
-  getNotes,
   getSettings,
-  getWikiEntries,
-  getWikiEntry,
   isApiError,
+  normalizeReadiness,
   type ApiError,
   type AskReadiness,
   type AskResponse,
-  type NotesPage,
-  type WikiEntries,
   connectionFallback,
 } from "./api";
 import { BrowseView } from "./BrowseView";
@@ -51,15 +46,17 @@ import { LibraryView } from "./LibraryView";
 import { SettingsView } from "./SettingsView";
 import { ThemeToggle } from "./ThemeToggle";
 import { WikiView } from "./WikiView";
+import { describeMissing } from "./readiness-text";
 import {
-  buildQuestionSuggestions,
+  loadQuestionSuggestions,
   type QuestionSuggestion,
 } from "./question-suggestions";
 import "./styles.css";
 
 type HealthState = "loading" | "ready" | "offline";
 type AskState = "idle" | "loading" | "success" | "error";
-type SuggestionState = "idle" | "loading" | "ready" | "empty" | "unavailable";
+export type SuggestionState =
+  "idle" | "loading" | "ready" | "empty" | "unavailable";
 type ViewName = "ask" | "browse" | "graph" | "wiki" | "library" | "settings";
 
 const NAV_ITEMS: Array<{ name: ViewName; label: string; icon?: ReactNode }> = [
@@ -95,124 +92,6 @@ const NAV_ITEMS: Array<{ name: ViewName; label: string; icon?: ReactNode }> = [
 const MOBILE_MORE_NAV: Array<{ name: ViewName; label: string }> = [
   { name: "settings", label: "设置" },
 ];
-
-// missing token 的中文说明；内核只出机器 token。
-const MISSING_LABELS: Record<string, string> = {
-  "llm.api_key": "LLM 通道的 API key",
-  "embedding.base_url": "embedding 通道的 base_url",
-  "embedding.model": "embedding 通道的 model",
-};
-
-function describeMissing(missing: string[]): string {
-  const parts = missing.map((token) => MISSING_LABELS[token] ?? token);
-  return `还差：${parts.join("、")}。`;
-}
-
-// 就绪字段缺失或形状非法时按「不可得」处理：不置灰，避免展示空指引。
-function normalizeReadiness(value: unknown): AskReadiness | null {
-  if (typeof value !== "object" || value === null) {
-    return null;
-  }
-  const candidate = value as Partial<AskReadiness>;
-  if (
-    typeof candidate.ready !== "boolean" ||
-    !Array.isArray(candidate.missing)
-  ) {
-    return null;
-  }
-  if (!candidate.ready && candidate.missing.length === 0) {
-    return null;
-  }
-  return { ready: candidate.ready, missing: candidate.missing };
-}
-
-// 一次推荐加载的结果：建议列表 + 列表需呈现的状态；null 表示已被更新的加载作废。
-type SuggestionLoad = {
-  suggestions: QuestionSuggestion[];
-  state: SuggestionState;
-};
-
-// 笔记/条目列表请求全部失败按空列表处理，推荐逻辑据此降级。
-function notesOf(result: PromiseSettledResult<NotesPage>) {
-  const page = result.status === "fulfilled" ? result.value : null;
-  return Array.isArray(page?.notes) ? page.notes : [];
-}
-
-function wikiEntriesOf(result: PromiseSettledResult<WikiEntries>) {
-  return result.status === "fulfilled" && Array.isArray(result.value?.entries)
-    ? result.value.entries
-    : [];
-}
-
-// 建议为空时区分「资料库确实空」与「内容不足/读取失败」两种提示。
-function suggestionStateOf(
-  notesResult: PromiseSettledResult<NotesPage>,
-  wikiResult: PromiseSettledResult<WikiEntries>,
-  suggestions: QuestionSuggestion[],
-): SuggestionState {
-  if (suggestions.length > 0) {
-    return "ready";
-  }
-  const notesPage =
-    notesResult.status === "fulfilled" ? notesResult.value : null;
-  const wikiNotGenerated =
-    wikiResult.status === "rejected" &&
-    isApiError(wikiResult.reason) &&
-    wikiResult.reason.code === "wiki_missing";
-  const wikiIsEmpty =
-    (wikiResult.status === "fulfilled" &&
-      wikiEntriesOf(wikiResult).length === 0) ||
-    wikiNotGenerated;
-  if (
-    notesResult.status === "fulfilled" &&
-    wikiIsEmpty &&
-    notesPage?.total === 0
-  ) {
-    return "empty";
-  }
-  return "unavailable";
-}
-
-async function loadQuestionSuggestions(
-  isCurrent: () => boolean,
-): Promise<SuggestionLoad | null> {
-  const [notesResult, wikiResult] = await Promise.allSettled([
-    getNotes(1, 5),
-    getWikiEntries(),
-  ]);
-  if (!isCurrent()) {
-    return null;
-  }
-  const firstWikiEntry = wikiEntriesOf(wikiResult)[0];
-  const [noteDetails, wikiDetails] = await Promise.all([
-    Promise.allSettled(
-      notesOf(notesResult)
-        .slice(0, 2)
-        .map((note) => getNote(note.source_id)),
-    ),
-    firstWikiEntry
-      ? Promise.allSettled([getWikiEntry(firstWikiEntry.community_id)])
-      : [],
-  ]);
-  if (!isCurrent()) {
-    return null;
-  }
-
-  const resolvedNotes = noteDetails.flatMap((result) =>
-    result.status === "fulfilled" ? [result.value] : [],
-  );
-  const wikiEntry =
-    wikiDetails[0]?.status === "fulfilled" ? wikiDetails[0].value : undefined;
-  const suggestions = buildQuestionSuggestions(
-    notesOf(notesResult),
-    resolvedNotes,
-    wikiEntry,
-  );
-  return {
-    suggestions,
-    state: suggestionStateOf(notesResult, wikiResult, suggestions),
-  };
-}
 
 function App() {
   const [view, setView] = useState<ViewName>("ask");

@@ -14,11 +14,6 @@ import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { formatDateTime } from "./datetime";
 
-// 非法输入由 datetime 单源按原样回退，本包装保持既有签名语义
-function formatGeneratedAt(iso: string): string {
-  return formatDateTime(iso);
-}
-
 // 图谱产物缺失的稳定错误码（HTTP 层归一）：生成请求实测发现后切换为构建引导
 function isGraphMissingCode(caught: unknown): boolean {
   return (
@@ -186,7 +181,7 @@ function WikiDetailPane({
           <header className="wiki-reader-head">
             <h3 id="wiki-entry-title">{selected.title}</h3>
             <p className="wiki-freshness" role="note">
-              生成于 {formatGeneratedAt(selected.generated_at)} ·
+              生成于 {formatDateTime(selected.generated_at)} ·
               图谱更新后可点击「重新生成 wiki」刷新总目
             </p>
           </header>
@@ -536,7 +531,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
                 >
                   <span className="wiki-item-title">{entry.title}</span>
                   <span className="wiki-item-time">
-                    生成于 {formatGeneratedAt(entry.generated_at)}
+                    生成于 {formatDateTime(entry.generated_at)}
                   </span>
                 </Button>
               </li>

@@ -1,4 +1,15 @@
-import type { NoteDetail, NoteSummary, WikiEntryDetail } from "./api";
+import {
+  getNote,
+  getNotes,
+  getWikiEntries,
+  getWikiEntry,
+  isApiError,
+  type NoteDetail,
+  type NoteSummary,
+  type NotesPage,
+  type WikiEntries,
+  type WikiEntryDetail,
+} from "./api";
 
 const MAX_NOTE_SUGGESTIONS = 2;
 const MAX_SUGGESTIONS = 3;
@@ -188,4 +199,97 @@ export function buildQuestionSuggestions(
   }
   addUnique(wikiSuggestion(wikiEntry));
   return candidates.slice(0, MAX_SUGGESTIONS);
+}
+
+// ---- 取数管线（自 App.tsx 迁入，F17）：加载 → 派生 → 归类为四态 ----
+
+// 一次推荐加载的结果：建议列表 + 列表需呈现的状态；null 表示已被更新的加载作废。
+export type SuggestionLoad = {
+  suggestions: QuestionSuggestion[];
+  state: SuggestionState;
+};
+
+export type SuggestionState =
+  "idle" | "loading" | "ready" | "empty" | "unavailable";
+
+// 笔记/条目列表请求全部失败按空列表处理，推荐逻辑据此降级。
+function notesOf(result: PromiseSettledResult<NotesPage>) {
+  const page = result.status === "fulfilled" ? result.value : null;
+  return Array.isArray(page?.notes) ? page.notes : [];
+}
+
+function wikiEntriesOf(result: PromiseSettledResult<WikiEntries>) {
+  return result.status === "fulfilled" && Array.isArray(result.value?.entries)
+    ? result.value.entries
+    : [];
+}
+
+// 建议为空时区分「资料库确实空」与「内容不足/读取失败」两种提示。
+function suggestionStateOf(
+  notesResult: PromiseSettledResult<NotesPage>,
+  wikiResult: PromiseSettledResult<WikiEntries>,
+  suggestions: QuestionSuggestion[],
+): SuggestionState {
+  if (suggestions.length > 0) {
+    return "ready";
+  }
+  const notesPage =
+    notesResult.status === "fulfilled" ? notesResult.value : null;
+  const wikiNotGenerated =
+    wikiResult.status === "rejected" &&
+    isApiError(wikiResult.reason) &&
+    wikiResult.reason.code === "wiki_missing";
+  const wikiIsEmpty =
+    (wikiResult.status === "fulfilled" &&
+      wikiEntriesOf(wikiResult).length === 0) ||
+    wikiNotGenerated;
+  if (
+    notesResult.status === "fulfilled" &&
+    wikiIsEmpty &&
+    notesPage?.total === 0
+  ) {
+    return "empty";
+  }
+  return "unavailable";
+}
+
+export async function loadQuestionSuggestions(
+  isCurrent: () => boolean,
+): Promise<SuggestionLoad | null> {
+  const [notesResult, wikiResult] = await Promise.allSettled([
+    getNotes(1, 5),
+    getWikiEntries(),
+  ]);
+  if (!isCurrent()) {
+    return null;
+  }
+  const firstWikiEntry = wikiEntriesOf(wikiResult)[0];
+  const [noteDetails, wikiDetails] = await Promise.all([
+    Promise.allSettled(
+      notesOf(notesResult)
+        .slice(0, 2)
+        .map((note) => getNote(note.source_id)),
+    ),
+    firstWikiEntry
+      ? Promise.allSettled([getWikiEntry(firstWikiEntry.community_id)])
+      : [],
+  ]);
+  if (!isCurrent()) {
+    return null;
+  }
+
+  const resolvedNotes = noteDetails.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  );
+  const wikiEntry =
+    wikiDetails[0]?.status === "fulfilled" ? wikiDetails[0].value : undefined;
+  const suggestions = buildQuestionSuggestions(
+    notesOf(notesResult),
+    resolvedNotes,
+    wikiEntry,
+  );
+  return {
+    suggestions,
+    state: suggestionStateOf(notesResult, wikiResult, suggestions),
+  };
 }

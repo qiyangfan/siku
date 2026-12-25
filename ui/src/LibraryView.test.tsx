@@ -709,7 +709,7 @@ describe("单项移除", () => {
         expect(method).toBe("POST");
         expect(JSON.parse(requestBody(init))).toEqual({
           source_id: "c1d2e3f4a5b6",
-          confirmed: true,
+          confirm: true,
         });
         return runningJob;
       },
