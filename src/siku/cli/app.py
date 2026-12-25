@@ -8,6 +8,8 @@ from typing import Annotated
 
 import typer
 
+from siku.graph.providers import DEFAULT_API_KEY_ENV
+
 app = typer.Typer(
     name="siku",
     help="siku（四库）—— 本地优先的个人知识库：万能摄取、知识图谱、LLM wiki、自然语言问答。",
@@ -99,3 +101,23 @@ LlmProtocolOpt = Annotated[
 def protocol_value(protocol: LlmProtocol | None) -> str | None:
     """枚举转回普通字符串：None 表示该层未设置（与空白串等价）。"""
     return protocol.value if protocol is not None else None
+
+
+# ---- LLM 通道共享 CLI 选项：graph / wiki / serve 三命令同文案 ----
+LlmApiKeyEnvOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--api-key-env",
+        help="存放 LLM API key 的环境变量名（BYO key）；"
+        f"缺省读分层配置，最终缺省 {DEFAULT_API_KEY_ENV}；"
+        "若 LLM 通道完全未配置且 DASHSCOPE_API_KEY 已设置，则回退读该变量。",
+    ),
+]
+LlmBaseUrlOpt = Annotated[
+    str | None,
+    typer.Option("--llm-base-url", help="openai 兼容 LLM 服务的 base URL；缺省读分层配置。"),
+]
+LlmModelOpt = Annotated[
+    str | None,
+    typer.Option("--llm-model", help="LLM 模型名称；缺省读分层配置。"),
+]

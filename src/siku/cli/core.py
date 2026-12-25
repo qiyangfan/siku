@@ -24,6 +24,7 @@ from siku.model_supply import (
     build_embedding_provider,
     build_reranker_provider,
     resolve_embedding_channel,
+    resolve_llm_channel,
     resolve_rerank_channel,
 )
 from siku.retrieve.errors import (
@@ -132,6 +133,24 @@ def llm_config_error_message(exc: ModelNotAvailableError) -> str:
 def config_file_error_message(exc: ModelConfigFileError) -> str:
     """无效配置文件的 CLI 文案；使用原异常以保留字段级 `detail`。"""
     return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV).message
+
+
+def resolve_llm_or_fail(
+    base_url: str | None, model: str | None, api_key_env: str | None, protocol: str | None
+) -> ResolvedChannel:
+    """解析 LLM 通道；不可用即按 CLI 口径中文报错退出。
+
+    graph/wiki 等强依赖 LLM 的命令共用：serve 的容错路径（协议非法仅禁用通道）
+    不走本助手。
+    """
+    try:
+        return resolve_llm_channel(
+            ChannelValues(
+                base_url=base_url, model=model, api_key_env=api_key_env, protocol=protocol
+            )
+        )
+    except ModelNotAvailableError as exc:
+        fail(llm_config_error_message(exc), exc)
 
 
 def fail(message: str, exc: Exception) -> NoReturn:

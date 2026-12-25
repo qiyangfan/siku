@@ -18,6 +18,9 @@ from siku.cli.app import (
     EmbeddingBaseUrlOpt,
     EmbeddingDimensionsOpt,
     EmbeddingModelOpt,
+    LlmApiKeyEnvOpt,
+    LlmBaseUrlOpt,
+    LlmModelOpt,
     LlmProtocolOpt,
     RerankApiKeyEnvOpt,
     RerankBaseUrlOpt,
@@ -51,23 +54,9 @@ logger = logging.getLogger(__name__)
 def serve(
     host: Annotated[str, typer.Option("--host", help="监听地址，默认仅本机可访问。")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", min=1, max=65535, help="监听端口。")] = 8000,
-    api_key_env: Annotated[
-        str | None,
-        typer.Option(
-            "--api-key-env",
-            help="存放 LLM API key 的环境变量名（BYO key）；"
-            f"缺省读分层配置，最终缺省 {DEFAULT_API_KEY_ENV}；"
-            "若 LLM 通道完全未配置且 DASHSCOPE_API_KEY 已设置，则回退读该变量。",
-        ),
-    ] = None,
-    llm_base_url: Annotated[
-        str | None,
-        typer.Option("--llm-base-url", help="openai 兼容 LLM 服务的 base URL；缺省读分层配置。"),
-    ] = None,
-    llm_model: Annotated[
-        str | None,
-        typer.Option("--llm-model", help="LLM 模型名称；缺省读分层配置。"),
-    ] = None,
+    api_key_env: LlmApiKeyEnvOpt = None,
+    llm_base_url: LlmBaseUrlOpt = None,
+    llm_model: LlmModelOpt = None,
     llm_protocol: LlmProtocolOpt = None,
     embedding_base_url: EmbeddingBaseUrlOpt = None,
     embedding_model: EmbeddingModelOpt = None,
