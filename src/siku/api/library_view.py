@@ -19,8 +19,12 @@ from siku.retrieve.indexer import database_path
 from siku.retrieve.models import DocumentRecord
 from siku.retrieve.notes_reader import read_frontmatter
 from siku.retrieve.store import SqliteIndex
-from siku.sync.registry import AUTO_CLEANABLE_REASONS, SyncRegistry, SyncTombstone
-from siku.sync.removal import USER_REMOVED_REASON
+from siku.sync.registry import (
+    AUTO_CLEANABLE_REASONS,
+    USER_REMOVED_REASON,
+    SyncRegistry,
+    SyncTombstone,
+)
 from siku.sync.service import (
     QUARANTINE_DIR_NAME,
     _doc_files,

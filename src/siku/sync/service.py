@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -24,20 +23,25 @@ from siku.retrieve.reduction import (
     remove_staged_reduction,
     stage_index_reduction,
 )
-from siku.sync.registry import SyncEntry, SyncRegistry
-from siku.sync.removal import (
+from siku.sync import vault_layout
+from siku.sync.registry import (
+    ENTRY_LINKED,
+    ENTRY_UNLINKED,
+    MISSING_REASON,
+    SUPERSEDED_REASON,
     USER_REMOVED_REASON,
-    invalidate_derived_snapshots,
-    removal_eligibility,
+    SyncEntry,
+    SyncRegistry,
 )
+from siku.sync.removal import invalidate_derived_snapshots, removal_eligibility
 from siku.sync.scanner import PlannedIngest, SourcePlan, plan_source
+from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME, QUARANTINE_DIR_NAME
+
+# 旧名兼容 re-export：历史调用方仍从此处导入；新代码请改引 siku.sync.vault_layout。
+__all__ = ["ATTACHMENTS_DIR_NAME", "NOTES_DIR_NAME", "QUARANTINE_DIR_NAME"]
 
 logger = logging.getLogger(__name__)
 
-# 附件/投影文件名中嵌入的 source_id 后缀（ingest pipeline _artifact_stem 约定）
-_SOURCE_ID_SUFFIX = re.compile(r"--([0-9a-f]{8,64})$")
-# superseded 文档移入此目录后不再进入索引。
-QUARANTINE_DIR_NAME = "superseded"
 STAGING_ROOT = Path(tempfile.gettempdir()) / "siku-uploads"
 _IO_CHUNK = 1024 * 1024
 
@@ -121,13 +125,12 @@ def discard_staged(path: Path, *, staging_root: Path = STAGING_ROOT) -> None:
 
 def source_id_of_artifact(artifact_path: Path) -> str | None:
     """从附件/投影文件名中解析嵌入的 source_id；非管线命名返回 None。"""
-    match = _SOURCE_ID_SUFFIX.search(artifact_path.stem)
-    return match.group(1) if match else None
+    return vault_layout.source_id_of_artifact(artifact_path)
 
 
 def artifact_basename(artifact_path: Path) -> str:
     """附件/投影文件名剥离 source_id 后缀后的原始文件名（命名约定的唯一解释点）。"""
-    return _SOURCE_ID_SUFFIX.sub("", artifact_path.stem) + artifact_path.suffix
+    return vault_layout.artifact_basename(artifact_path)
 
 
 class SyncService:
@@ -172,7 +175,7 @@ class SyncService:
         调度线程据此判断「无上游变更也需要进槽跑一轮」的对账情形。
         """
         for tombstone in self._registry.list_tombstones().values():
-            if tombstone.reason == "superseded" and _doc_files(
+            if tombstone.reason == SUPERSEDED_REASON and _doc_files(
                 self._vault, tombstone.doc_source_id
             ):
                 return True
@@ -302,7 +305,7 @@ class SyncService:
             self._registry.upsert_entry(_unlinked(entry))
             self._registry.add_tombstone(
                 doc_source_id=entry.doc_source_id,
-                reason="missing",
+                reason=MISSING_REASON,
                 origin_path=upstream_path,
             )
             observer.op_finished(
@@ -427,7 +430,7 @@ class SyncService:
                 content_hash=staged.content_hash,
                 size=ingest.size,
                 mtime_ns=ingest.mtime_ns,
-                state="linked",
+                state=ENTRY_LINKED,
             )
         )
 
@@ -440,7 +443,7 @@ class SyncService:
             return
         self._registry.add_tombstone(
             doc_source_id=old_entry.doc_source_id,
-            reason="superseded",
+            reason=SUPERSEDED_REASON,
             superseded_by=new_source_id,
             origin_path=str(ingest.upstream_path),
         )
@@ -471,7 +474,7 @@ class SyncService:
     def _reconcile_superseded(self) -> None:
         """补移仍留在原位的已标记文档（检疫移位被进程中断时的自愈路径）。"""
         for source_id, tombstone in self._registry.list_tombstones().items():
-            if tombstone.reason == "superseded":
+            if tombstone.reason == SUPERSEDED_REASON:
                 self._move_doc_to_quarantine(source_id)
 
     def _move_doc_to_quarantine(self, doc_source_id: str) -> bool:
@@ -482,7 +485,7 @@ class SyncService:
         """
         moved = False
         for path in _doc_files(self._vault, doc_source_id):
-            role = "notes" if path.parent.name == "notes" else "attachments"
+            role = NOTES_DIR_NAME if path.parent.name == NOTES_DIR_NAME else ATTACHMENTS_DIR_NAME
             target_dir = self._vault / QUARANTINE_DIR_NAME / role
             target_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -682,32 +685,16 @@ def _unlink_doc_files(
 
 def _doc_files(vault: Path, doc_source_id: str) -> list[Path]:
     """文档在 attachments/ 与 notes/ 原位的文件（missing 与对账路径使用）。"""
-    attachments = vault / "attachments"
-    notes = vault / "notes"
-    paths: list[Path] = []
-    if attachments.is_dir():
-        paths.extend(attachments.glob(f"*--{doc_source_id}.*"))
-    if notes.is_dir():
-        paths.extend(notes.glob(f"*--{doc_source_id}.md"))
-    return [path for path in paths if not path.is_symlink()]
+    return vault_layout.doc_files(vault, doc_source_id)
 
 
 def _quarantine_files(vault: Path, doc_source_id: str) -> list[Path]:
-    quarantine = vault / QUARANTINE_DIR_NAME
-    if not quarantine.is_dir():
-        return []
-    # `*--<id>.*` 已同时覆盖原件与 .md 投影（管线命名一致）
-    paths: list[Path] = []
-    for role in ("attachments", "notes"):
-        role_dir = quarantine / role
-        if role_dir.is_dir():
-            paths.extend(role_dir.glob(f"*--{doc_source_id}.*"))
-    return sorted(paths)
+    return vault_layout.quarantine_files(vault, doc_source_id)
 
 
 def _relinked(entry: SyncEntry) -> SyncEntry:
-    return replace(entry, state="linked")
+    return replace(entry, state=ENTRY_LINKED)
 
 
 def _unlinked(entry: SyncEntry) -> SyncEntry:
-    return replace(entry, state="unlinked")
+    return replace(entry, state=ENTRY_UNLINKED)

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from siku.hashing import sha256_of
+from siku.sync.registry import ENTRY_UNLINKED
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -188,7 +189,7 @@ def _classify_file(
         # 哈希读盘竞态（文件在 stat 与读取之间消失）：本轮跳过不标记，
         # 该文件下轮不再出现在枚举中，按消失语义收敛
         return
-    if entry is not None and entry.state == "unlinked" and outcome != "changed":
+    if entry is not None and entry.state == ENTRY_UNLINKED and outcome != "changed":
         # 消失过的文件原样恢复（哈希未变）：解除缺失标记
         plan.actions.relinks.append(path_str)
         return
@@ -213,7 +214,7 @@ def _match_renames_and_vanished(
     new_only = {path_str: stats for path_str, stats in fresh.items() if path_str not in entries}
     renamed: set[str] = set()
     for path_str, entry in entries.items():
-        if path_str in seen_paths or entry.state == "unlinked":
+        if path_str in seen_paths or entry.state == ENTRY_UNLINKED:
             continue
         match = _take_rename_match(new_only, entry.content_hash)
         if match is not None:

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from siku.hashing import sha256_of
-from siku.sync.registry import SyncEntry, SyncRegistry, SyncSource
+from siku.sync.registry import ENTRY_LINKED, EntryState, SyncEntry, SyncRegistry, SyncSource
 from siku.sync.scanner import plan_source
 
 WHITELIST = {".md"}
@@ -21,7 +21,7 @@ def make_source(registry: SyncRegistry, feed: Path) -> SyncSource:
 
 
 def entry_for(
-    upstream: str, digest: str, *, size: int, mtime: int, state: str = "linked"
+    upstream: str, digest: str, *, size: int, mtime: int, state: EntryState = ENTRY_LINKED
 ) -> SyncEntry:
     return SyncEntry(
         dir_id="unused",

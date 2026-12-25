@@ -12,8 +12,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Literal
 from uuid import uuid4
+
+# tombstone reason 词表（散落字面量的唯一来源；不建枚举类，两三值不值得）
+USER_REMOVED_REASON: Final = "user_removed"
+SUPERSEDED_REASON: Final = "superseded"
+MISSING_REASON: Final = "missing"
+TombstoneReason = Literal["user_removed", "superseded", "missing"]
+
+# 登记条目 state 词表（``linked`` 上游文件仍在 / ``unlinked`` 上游已消失、文档已标 missing）
+ENTRY_LINKED: Final = "linked"
+ENTRY_UNLINKED: Final = "unlinked"
+EntryState = Literal["linked", "unlinked"]
 
 DEFAULT_SCAN_INTERVAL_SECS = 300
 INTERVAL_KEY = "scan_interval_secs"
@@ -81,7 +92,7 @@ class SyncEntry:
     content_hash: str
     size: int
     mtime_ns: int
-    state: str
+    state: EntryState
 
     @classmethod
     def from_row(cls, row: tuple[Any, ...]) -> SyncEntry:
@@ -98,7 +109,7 @@ class SyncEntry:
 
 
 # tombstone reason 的可自动清理子集：排除 user_removed（用户显式移除不可自动清理）。
-AUTO_CLEANABLE_REASONS = ("missing", "superseded")
+AUTO_CLEANABLE_REASONS = (MISSING_REASON, SUPERSEDED_REASON)
 
 
 @dataclass(frozen=True)
@@ -111,7 +122,7 @@ class SyncTombstone:
     """
 
     doc_source_id: str
-    reason: str
+    reason: TombstoneReason
     superseded_by: str | None
     origin_path: str | None
     marked_at: str
@@ -202,11 +213,18 @@ class SyncRegistry:
                     f"Source directory already registered: {resolved_path}"
                 )
             source_id = uuid4().hex
+            created_at = _now()
             connection.execute(
                 "INSERT INTO sync_sources (id, path, enabled, created_at) VALUES (?, ?, ?, ?)",
-                (source_id, resolved_path, int(enabled), _now()),
+                (source_id, resolved_path, int(enabled), created_at),
             )
-        return self.get_source(source_id)  # type: ignore[return-value]
+        return SyncSource(
+            id=source_id,
+            path=resolved_path,
+            enabled=enabled,
+            created_at=created_at,
+            last_scan_at=None,
+        )
 
     def set_source_enabled(self, source_id: str, enabled: bool) -> SyncSource | None:
         with self._transaction() as connection:

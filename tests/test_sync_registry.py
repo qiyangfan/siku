@@ -8,6 +8,8 @@ import pytest
 
 from siku.sync.registry import (
     DEFAULT_SCAN_INTERVAL_SECS,
+    ENTRY_LINKED,
+    EntryState,
     SourceAlreadyRegisteredError,
     SyncEntry,
     SyncRegistry,
@@ -20,7 +22,7 @@ def registry(tmp_path: Path) -> SyncRegistry:
     return SyncRegistry(library_db_path(tmp_path / "data"))
 
 
-def _entry(dir_id: str, upstream: str, *, state: str = "linked") -> SyncEntry:
+def _entry(dir_id: str, upstream: str, *, state: EntryState = ENTRY_LINKED) -> SyncEntry:
     return SyncEntry(
         dir_id=dir_id,
         upstream_path=upstream,

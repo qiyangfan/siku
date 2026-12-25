@@ -14,7 +14,6 @@ from siku.sync.registry import (
 )
 from siku.sync.scanner import PlannedIngest, PlannedRename, SourcePlan, plan_source
 from siku.sync.service import (
-    QUARANTINE_DIR_NAME,
     ScanObserver,
     ScanOpResult,
     StagedCopy,
@@ -23,8 +22,15 @@ from siku.sync.service import (
     source_id_of_artifact,
     stage_file,
 )
+from siku.sync.vault_layout import (
+    ATTACHMENTS_DIR_NAME,
+    NOTES_DIR_NAME,
+    QUARANTINE_DIR_NAME,
+)
 
 __all__ = [
+    "ATTACHMENTS_DIR_NAME",
+    "NOTES_DIR_NAME",
     "QUARANTINE_DIR_NAME",
     "PlannedIngest",
     "PlannedRename",
