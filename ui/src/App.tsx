@@ -121,29 +121,42 @@ function App() {
     setKnowledgeEpoch((epoch) => epoch + 1);
   }, []);
 
-  const refreshHealth = useCallback(async () => {
-    setHealth("loading");
-    try {
-      await checkHealth();
-      setHealth("ready");
-    } catch {
-      setHealth("offline");
-    }
-  }, []);
+  // 唯一写点：refreshHealth 负责健康状态的全部落盘。
+  // - 无参/显式 false：主动刷新，先置 loading（挂载与手动重试）
+  // - silent=true：轮询与提交后的状态同步，不触发 loading 抖动
+  // - mark="ready"/"offline"：提交路径的即时权威结论（ask 成功=可达、
+  //   连接错误=不可达），不再反查 /api/health，防止瞬时翻回旧结论
+  const refreshHealth = useCallback(
+    async (options?: { silent?: boolean; mark?: "ready" | "offline" }) => {
+      const { silent = false, mark } = options ?? {};
+      if (mark !== undefined) {
+        setHealth(mark);
+        return;
+      }
+      if (!silent) {
+        setHealth("loading");
+      }
+      try {
+        await checkHealth();
+        setHealth("ready");
+      } catch {
+        setHealth("offline");
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
-    void Promise.resolve().then(refreshHealth);
+    void Promise.resolve().then(() => refreshHealth());
   }, [refreshHealth]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void checkHealth()
-        .then(() => setHealth("ready"))
-        .catch(() => setHealth("offline"));
+      void refreshHealth({ silent: true });
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [refreshHealth]);
 
   // 问答视图可见时拉取就绪状态；失败置 null，不阻塞提交。
   const refreshReadiness = useCallback(async () => {
@@ -259,13 +272,13 @@ function App() {
       }
       setAnswer(response);
       setAskState("success");
-      setHealth("ready");
+      void refreshHealth({ mark: "ready" });
     } catch (caught: unknown) {
       if (seq !== askSeqRef.current) {
         return;
       }
       if (!isApiError(caught) || caught.code === "connection_error") {
-        setHealth("offline");
+        void refreshHealth({ mark: "offline" });
       }
       setError(
         isApiError(caught)

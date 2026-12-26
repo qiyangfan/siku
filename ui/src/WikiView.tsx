@@ -7,11 +7,13 @@ import {
   getWikiEntries,
   getWikiEntry,
   isApiError,
+  type AskReadiness,
   type WikiEntries,
   type WikiEntryDetail,
 } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
+import { useAskReadiness } from "./use-ask-readiness";
 import { formatDateTime } from "./datetime";
 import { useSequencedAsync } from "./use-sequenced-async";
 import { useDetailResource } from "./use-detail-resource";
@@ -36,6 +38,7 @@ function WikiMissingState({
   onBuildGraph,
   onGenerate,
   onGoToSettings,
+  readiness,
 }: {
   graphMissingKnown: boolean;
   flowNote: string | null;
@@ -47,6 +50,7 @@ function WikiMissingState({
   onBuildGraph: () => void;
   onGenerate: () => void;
   onGoToSettings: () => void;
+  readiness: AskReadiness | null;
 }) {
   return (
     <section className="wiki-view" aria-labelledby="wiki-title">
@@ -74,7 +78,10 @@ function WikiMissingState({
             通道；生成可能需要几分钟。
           </p>
         )}
-        <LlmReadinessHint onGoToSettings={onGoToSettings} />
+        <LlmReadinessHint
+          readiness={readiness}
+          onGoToSettings={onGoToSettings}
+        />
         {flowNote !== null && (
           <p className="hint" role="status">
             {flowNote}
@@ -216,6 +223,7 @@ function WikiDetailPane({
 }
 
 export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
+  const readiness = useAskReadiness();
   const [listing, setListing] = useState<WikiEntries | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -355,6 +363,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
         onBuildGraph={() => void runBuildGraphThenGenerate()}
         onGenerate={() => void runGenerateAndRefresh()}
         onGoToSettings={onGoToSettings}
+        readiness={readiness}
       />
     );
   }
