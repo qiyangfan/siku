@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconChevronDown } from "@tabler/icons-react";
-import { Alert, Button, Group, Loader, SimpleGrid, Stack } from "@mantine/core";
+import { Alert, Button, Group, SimpleGrid, Stack } from "@mantine/core";
 import {
   addLibrarySource,
   cancelLibraryJob,
@@ -21,6 +21,7 @@ import {
   type LibrarySyncSource,
   updateScanSettings,
 } from "./api";
+import { LoadingLine, RetryCard } from "./async-gate";
 import {
   LibraryConfirmModals,
   LibraryJobStatus,
@@ -136,13 +137,8 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
       return;
     }
     setRemovalTarget(null);
-    setActionError(null);
     setJob(null);
-    try {
-      setJob(await removeLibraryDocument(source.source_id));
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => removeLibraryDocument(source.source_id!));
   };
 
   const refreshSyncSources = useCallback(async () => {
@@ -221,17 +217,33 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
     return () => window.clearTimeout(handle);
   }, [job, pollJob]);
 
+  // 任务型操作公共模板：清错误与旧任务 → 执行 → 写入任务快照；失败转连接话术（F3）
+  const startJob = async (run: () => Promise<LibraryJob>) => {
+    setActionError(null);
+    setJob(null);
+    try {
+      setJob(await run());
+    } catch (caught: unknown) {
+      setActionError(connectionFallback(caught));
+    }
+  };
+
+  // 登记型操作公共模板：清错误 → 执行 → 刷新来源清单（F3）
+  const withSyncRefresh = async (run: () => Promise<unknown>) => {
+    setActionError(null);
+    try {
+      await run();
+      await refreshSyncSources();
+    } catch (caught: unknown) {
+      setActionError(connectionFallback(caught));
+    }
+  };
+
   const startImport = async (files: File[]) => {
     if (files.length === 0) {
       return;
     }
-    setActionError(null);
-    setJob(null);
-    try {
-      setJob(await ingestFiles(files));
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => ingestFiles(files));
   };
 
   const startFilePickerImport = (files: FileList | null) => {
@@ -248,44 +260,21 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
     if (job === null) {
       return;
     }
-    setActionError(null);
-    try {
-      setJob(await cancelLibraryJob(job.job_id));
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => cancelLibraryJob(job.job_id));
   };
 
   const startRebuild = async () => {
     setConfirmingRebuild(false);
-    setActionError(null);
-    setJob(null);
-    try {
-      setJob(await rebuildIndex());
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => rebuildIndex());
   };
 
   const startScan = async () => {
-    setActionError(null);
-    setJob(null);
-    try {
-      setJob(await scanLibrarySources(scanFull));
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => scanLibrarySources(scanFull));
   };
 
   const startPurge = async () => {
     setConfirmingPurge(false);
-    setActionError(null);
-    setJob(null);
-    try {
-      setJob(await purgeLibrary());
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await startJob(() => purgeLibrary());
   };
 
   const submitNewSource = async () => {
@@ -293,54 +282,27 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
     if (!trimmed) {
       return;
     }
-    setActionError(null);
-    try {
-      await addLibrarySource(trimmed, true);
-      setNewSourcePath("");
-      await refreshSyncSources();
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await withSyncRefresh(() => addLibrarySource(trimmed, true));
+    setNewSourcePath("");
   };
 
   const toggleSyncSource = async (source: LibrarySyncSource) => {
-    setActionError(null);
-    try {
-      await setLibrarySourceEnabled(source.id, !source.enabled);
-      await refreshSyncSources();
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await withSyncRefresh(() =>
+      setLibrarySourceEnabled(source.id, !source.enabled),
+    );
   };
 
   const deleteSyncSource = async (source: LibrarySyncSource) => {
-    setActionError(null);
-    try {
-      await removeLibrarySource(source.id);
-      await refreshSyncSources();
-    } catch (caught: unknown) {
-      setActionError(connectionFallback(caught));
-    }
+    await withSyncRefresh(() => removeLibrarySource(source.id));
   };
 
   if (loadError !== null && sources === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="资料库读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void refreshListing()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void refreshListing()}
+      />
     );
   }
 
@@ -370,17 +332,7 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
   };
 
   if (sources === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取资料库…
-      </Group>
-    );
+    return <LoadingLine label="正在读取资料库…" />;
   }
 
   const outcome = job === null ? null : jobOutcome(job);

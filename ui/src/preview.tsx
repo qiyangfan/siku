@@ -4,6 +4,22 @@ import { MantineProvider } from "@mantine/core";
 import "@mantine/core/styles.css";
 import App from "./App";
 import { cssVariablesResolver, theme } from "./theme";
+import {
+  type AskReadiness,
+  type ChannelSettingsView,
+  type GraphStats,
+  type GraphSubgraph,
+  type HealthResponse,
+  type LibraryResponse,
+  type LibraryScanSettings,
+  type LibrarySyncSources,
+  type NoteDetail,
+  type NoteSummary,
+  type NotesPage,
+  type SettingsResponse,
+  type WikiEntries,
+  type WikiEntryDetail,
+} from "./api";
 
 const previewMode = new URLSearchParams(window.location.search).get("mode");
 const showSampleContent =
@@ -29,105 +45,97 @@ const sampleNotes = [
     source_hash: "b".repeat(64),
     extractor: "MarkdownExtractor",
   },
-];
+] satisfies NoteSummary[];
 
-// 按路径返回各接口的样例载荷；未知路径落到笔记列表默认形状
+// 三通道样例：预览仅需「字段齐全」，取值统一为未配置形态
+function sampleChannel(): ChannelSettingsView {
+  return {
+    base_url: null,
+    model: null,
+    api_key_env: null,
+    protocol: null,
+    api_key_set: false,
+    env_overrides: [],
+  };
+}
+
+// 按路径返回各接口的样例载荷；未知路径落到笔记列表默认形状。
+// 各分支按 api.ts 契约类型标注，字段漂移由 tsc 直接抓出。
 function payloadFor(path: string): unknown {
-  return path === "/api/health"
-    ? { status: "ok", version: "0.1.0" }
-    : path === "/api/settings"
-      ? {
-          config_path: "~/Library/Application Support/siku/config.toml",
-          llm: {
-            base_url: null,
-            model: null,
-            api_key_env: null,
-            api_key_set: false,
-            env_overrides: [],
-          },
-          embedding: {
-            base_url: null,
-            model: null,
-            api_key_env: null,
-            api_key_set: false,
-            env_overrides: [],
-          },
-          rerank: {
-            base_url: null,
-            model: null,
-            api_key_env: null,
-            api_key_set: false,
-            env_overrides: [],
-          },
-          ask_readiness: { ready: true, missing: [] },
-        }
-      : path === "/api/notes"
-        ? {
-            notes: showSampleContent ? sampleNotes : [],
-            total: showSampleContent ? sampleNotes.length : 0,
-            page: 1,
-            page_size: 5,
-          }
-        : path === "/api/notes/guide-01"
-          ? {
-              ...sampleNotes[0],
-              source_name:
-                previewMode === "sample-long"
-                  ? `${longPreviewTitle}.md`
-                  : "研发协作指南.md",
-              anchors: [
-                previewMode === "sample-long"
-                  ? longPreviewSection
-                  : "需求到变更的闭环",
-              ],
-              content:
-                previewMode === "sample-long"
-                  ? `# ${longPreviewTitle}\n\n## ${longPreviewSection}\n样例内容。`
-                  : "# 研发协作指南\n\n## 需求到变更的闭环\n样例内容。",
-            }
-          : path === "/api/notes/skill-01"
-            ? {
-                ...sampleNotes[1],
-                anchors: ["提交前的质量门禁"],
-                content: "# Python 工程检查\n\n## 提交前的质量门禁\n样例内容。",
-              }
-            : path === "/api/wiki/entries"
-              ? {
-                  entries: showSampleContent
-                    ? [
-                        {
-                          community_id: 2,
-                          title: "社区 0002",
-                          generated_at: "now",
-                        },
-                      ]
-                    : [],
-                }
-              : path === "/api/wiki/entries/2"
-                ? {
-                    community_id: 2,
-                    title: "社区 0002",
-                    content:
-                      "# 社区 0002\n\n## 成员实体\n\n- 异步任务（能力）\n- 故障恢复（流程）\n",
-                    generated_at: "now",
-                  }
-                : path === "/api/library"
-                  ? { sources: [] }
-                  : path === "/api/library/sources"
-                    ? { sources: [] }
-                    : path === "/api/library/scan-settings"
-                      ? { interval_secs: 86_400 }
-                      : path === "/api/graph/stats"
-                        ? { nodes: 0, edges: 0, communities: 0, types: {} }
-                        : path === "/api/graph/overview"
-                          ? {
-                              nodes: [],
-                              edges: [],
-                              truncated: false,
-                              total_nodes: 0,
-                              total_edges: 0,
-                            }
-                          : { total: 0, page: 1, page_size: 20, notes: [] };
+  const payloads: Record<string, unknown> = {
+    "/api/health": { status: "ok", version: "0.1.0" } satisfies HealthResponse,
+    "/api/settings": {
+      config_path: "~/Library/Application Support/siku/config.toml",
+      llm: sampleChannel(),
+      embedding: sampleChannel(),
+      rerank: sampleChannel(),
+      ask_readiness: { ready: true, missing: [] } satisfies AskReadiness,
+      llm_env_fallback: null,
+    } satisfies SettingsResponse,
+    "/api/notes": {
+      notes: showSampleContent ? sampleNotes : [],
+      total: showSampleContent ? sampleNotes.length : 0,
+      page: 1,
+      page_size: 5,
+    } satisfies NotesPage,
+    "/api/notes/guide-01": {
+      ...sampleNotes[0]!,
+      source_name:
+        previewMode === "sample-long"
+          ? `${longPreviewTitle}.md`
+          : "研发协作指南.md",
+      anchors: [
+        previewMode === "sample-long" ? longPreviewSection : "需求到变更的闭环",
+      ],
+      content:
+        previewMode === "sample-long"
+          ? `# ${longPreviewTitle}\n\n## ${longPreviewSection}\n样例内容。`
+          : "# 研发协作指南\n\n## 需求到变更的闭环\n样例内容。",
+    } satisfies NoteDetail,
+    "/api/notes/skill-01": {
+      ...sampleNotes[1]!,
+      anchors: ["提交前的质量门禁"],
+      content: "# Python 工程检查\n\n## 提交前的质量门禁\n样例内容。",
+    } satisfies NoteDetail,
+    "/api/wiki/entries": {
+      entries: showSampleContent
+        ? [
+            {
+              community_id: 2,
+              title: "社区 0002",
+              generated_at: "now",
+            },
+          ]
+        : [],
+    } satisfies WikiEntries,
+    "/api/wiki/entries/2": {
+      community_id: 2,
+      title: "社区 0002",
+      content:
+        "# 社区 0002\n\n## 成员实体\n\n- 异步任务（能力）\n- 故障恢复（流程）\n",
+      generated_at: "now",
+    } satisfies WikiEntryDetail,
+    "/api/library": { sources: [] } satisfies LibraryResponse,
+    "/api/library/sources": { sources: [] } satisfies LibrarySyncSources,
+    "/api/library/scan-settings": {
+      interval_secs: 86_400,
+      graph_auto_refresh: false,
+    } satisfies LibraryScanSettings,
+    "/api/graph/stats": {
+      nodes: 0,
+      edges: 0,
+      communities: 0,
+      types: {},
+    } satisfies GraphStats,
+    "/api/graph/overview": {
+      nodes: [],
+      edges: [],
+      truncated: false,
+      total_nodes: 0,
+      total_edges: 0,
+    } satisfies GraphSubgraph,
+  };
+  return payloads[path] ?? { total: 0, page: 1, page_size: 20, notes: [] };
 }
 
 window.fetch = (input) => {
