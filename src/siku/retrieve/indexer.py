@@ -167,6 +167,28 @@ def _validate_unique_source_ids(documents: Sequence[DocumentRecord]) -> None:
         seen_ids[document.source_id] = document.note_path
 
 
+def _log_duplicate_source_hashes(documents: Sequence[DocumentRecord]) -> None:
+    """同一 source_hash 出现在多个 source_id 时打一条 debug 日志。
+
+    source_id 由路径派生（见 ingest.pipeline），同内容两路径即两个文档，
+    这是架构裁决接受的行为；此处只做可观测性记录，不做合并或告警。
+    """
+    by_hash: dict[str, list[str]] = {}
+    for document in documents:
+        by_hash.setdefault(document.source_hash, []).append(document.source_id)
+    duplicates = {h: ids for h, ids in by_hash.items() if len(ids) > 1}
+    if not duplicates:
+        return
+    example_hash, example_ids = next(iter(duplicates.items()))
+    logger.debug(
+        "duplicate source_hash across %d group(s): content indexed under multiple "
+        "path-derived source_ids; example hash=%s ids=%s",
+        len(duplicates),
+        example_hash,
+        example_ids,
+    )
+
+
 def _reuse_unchanged_sources(
     tmp_index: SqliteIndex,
     tmp_vector_store: LanceVectorStore,
@@ -283,6 +305,7 @@ def sync_index(
     ensure_fts5_available()
     documents = scan_note_frontmatters(vault)
     _validate_unique_source_ids(documents)
+    _log_duplicate_source_hashes(documents)
 
     data_dir.mkdir(parents=True, exist_ok=True)
     final_db = database_path(data_dir)

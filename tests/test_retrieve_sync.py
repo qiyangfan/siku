@@ -1,9 +1,11 @@
 """索引同步编排测试：跳过/替换/清理/重建失败保旧/凭证校验/临时产物清理。"""
 
+import logging
 import sqlite3
 from pathlib import Path
 
 import pytest
+from pytest import LogCaptureFixture
 from tests.fakes import FakeEmbeddingProvider
 
 from siku.retrieve.errors import (
@@ -282,6 +284,29 @@ class TestIncrementalSync:
             sync_index(vault, data_dir, FakeEmbeddingProvider())
         if data_dir.exists():
             assert temp_artifacts(data_dir) == []
+
+
+class TestDuplicateHashObservability:
+    def test_same_hash_two_source_ids_logs_debug(
+        self, vault: Path, tmp_path: Path, caplog: LogCaptureFixture
+    ) -> None:
+        write_projection(
+            vault,
+            "copy--cccccccccccc.md",
+            "c" * 12,
+            "1" * 64,  # 与 a--aaaaaaaaaaaa.md 相同 content_hash
+            "## page:1\n\n检索增强生成 RAG 架构\n",
+        )
+        with caplog.at_level(logging.DEBUG, logger="siku.retrieve.indexer"):
+            sync_index(vault, tmp_path / "data", FakeEmbeddingProvider())
+        assert any("duplicate source_hash" in record.message for record in caplog.records)
+
+    def test_distinct_hashes_do_not_log(
+        self, vault: Path, tmp_path: Path, caplog: LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.DEBUG, logger="siku.retrieve.indexer"):
+            sync_index(vault, tmp_path / "data", FakeEmbeddingProvider())
+        assert not any("duplicate source_hash" in record.message for record in caplog.records)
 
 
 class TestFailurePreservesOld:
