@@ -27,13 +27,17 @@ function isGraphMissingCode(caught: unknown): boolean {
   );
 }
 
+// wiki 生成/图谱构建流程状态（F11）：加载态（missing/loadError）不并入
+type WikiFlow = {
+  phase: "idle" | "buildingGraph" | "generating";
+  note: string | null;
+  error: string | null;
+};
+
 function WikiMissingState({
   graphMissingKnown,
-  flowNote,
-  generateError,
+  flow,
   loadError,
-  generating,
-  buildingGraph,
   onRetry,
   onBuildGraph,
   onGenerate,
@@ -41,17 +45,21 @@ function WikiMissingState({
   readiness,
 }: {
   graphMissingKnown: boolean;
-  flowNote: string | null;
-  generateError: string | null;
+  flow: WikiFlow;
   loadError: string | null;
-  generating: boolean;
-  buildingGraph: boolean;
   onRetry: () => void;
   onBuildGraph: () => void;
   onGenerate: () => void;
   onGoToSettings: () => void;
   readiness: AskReadiness | null;
 }) {
+  const flowBusy = flow.phase !== "idle";
+  // 按钮文案查表：进行中显示对应操作提示，空闲回落到动作词（F11）
+  const flowBusyLabel: Record<WikiFlow["phase"], string> = {
+    idle: "",
+    buildingGraph: "构建中…（可能需要几分钟）",
+    generating: "生成中…（可能需要几分钟）",
+  };
   return (
     <section className="wiki-view" aria-labelledby="wiki-title">
       <div className="wiki-header">
@@ -82,14 +90,14 @@ function WikiMissingState({
           readiness={readiness}
           onGoToSettings={onGoToSettings}
         />
-        {flowNote !== null && (
+        {flow.note !== null && (
           <p className="hint" role="status">
-            {flowNote}
+            {flow.note}
           </p>
         )}
-        {generateError !== null && (
+        {flow.error !== null && (
           <Alert color="red" role="alert">
-            {generateError}
+            {flow.error}
           </Alert>
         )}
         {/* 生成成功但清单刷新失败（loadListing 内部吞错）不得静默 */}
@@ -103,31 +111,21 @@ function WikiMissingState({
             variant="default"
             type="button"
             className="button-secondary"
-            disabled={generating || buildingGraph}
+            disabled={flowBusy}
             onClick={onRetry}
           >
             重试读取
           </Button>
         )}
         {graphMissingKnown ? (
-          <Button
-            type="button"
-            disabled={buildingGraph || generating}
-            onClick={onBuildGraph}
-          >
-            {buildingGraph
-              ? "构建中…（可能需要几分钟）"
-              : generating
-                ? "生成中…（可能需要几分钟）"
-                : "构建图谱"}
+          <Button type="button" disabled={flowBusy} onClick={onBuildGraph}>
+            {flow.phase === "idle" ? "构建图谱" : flowBusyLabel[flow.phase]}
           </Button>
         ) : (
-          <Button
-            type="button"
-            disabled={generating || buildingGraph}
-            onClick={onGenerate}
-          >
-            {generating ? "生成中…（可能需要几分钟）" : "生成 wiki"}
+          <Button type="button" disabled={flowBusy} onClick={onGenerate}>
+            {flow.phase === "generating"
+              ? flowBusyLabel.generating
+              : "生成 wiki"}
           </Button>
         )}
       </Alert>
@@ -227,12 +225,14 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   const [listing, setListing] = useState<WikiEntries | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [generating, setGenerating] = useState(false);
-  const [buildingGraph, setBuildingGraph] = useState(false);
   // 图谱产物缺失被生成请求实测发现后置位，空态由「生成 wiki」切换为「构建图谱」两段式引导
   const [graphMissingKnown, setGraphMissingKnown] = useState(false);
-  const [flowNote, setFlowNote] = useState<string | null>(null);
-  const [generateError, setGenerateError] = useState<string | null>(null);
+  // 流程（生成/构建）状态归一：phase 区分空闲与两个互斥的进行中操作（F11）
+  const [flow, setFlow] = useState<WikiFlow>({
+    phase: "idle",
+    note: null,
+    error: null,
+  });
   const listingSeq = useSequencedAsync();
   const generateSeq = useSequencedAsync();
   const buildSeq = useSequencedAsync();
@@ -272,9 +272,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   // 真实 LLM 摘要可达分钟级，请求期不设前端超时
   const runGenerate = useCallback(async (): Promise<boolean> => {
     const seq = generateSeq.begin();
-    setGenerating(true);
-    setGenerateError(null);
-    setFlowNote(null);
+    setFlow({ phase: "generating", note: null, error: null });
     try {
       const report = await generateWiki();
       if (!generateSeq.isCurrent(seq)) {
@@ -283,12 +281,18 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       // 无论是否 empty_graph，成功响应都要清除过期的图谱缺失状态。
       setGraphMissingKnown(false);
       if (report.empty_graph) {
-        setFlowNote("图谱中没有可摘要的社区，未产出 wiki 条目。");
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          note: "图谱中没有可摘要的社区，未产出 wiki 条目。",
+        }));
         return false;
       }
-      setFlowNote(
-        `wiki 已生成：${report.entries} 个条目（LLM 调用 ${report.llm_calls} 次）。`,
-      );
+      setFlow((prev) => ({
+        ...prev,
+        phase: "idle",
+        note: `wiki 已生成：${report.entries} 个条目（LLM 调用 ${report.llm_calls} 次）。`,
+      }));
       return true;
     } catch (caught: unknown) {
       if (!generateSeq.isCurrent(seq)) {
@@ -296,13 +300,20 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       }
       if (isGraphMissingCode(caught)) {
         setGraphMissingKnown(true);
+        setFlow((prev) => ({ ...prev, phase: "idle" }));
       } else {
-        setGenerateError(connectionFallback(caught));
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          error: connectionFallback(caught),
+        }));
       }
       return false;
     } finally {
       if (generateSeq.isCurrent(seq)) {
-        setGenerating(false);
+        setFlow((prev) =>
+          prev.phase === "generating" ? { ...prev, phase: "idle" } : prev,
+        );
       }
     }
   }, [generateSeq]);
@@ -320,9 +331,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   // 空态两段式后半段：图谱构建成功后自动续跑 wiki 生成（用户意图就是要 wiki）
   const runBuildGraphThenGenerate = useCallback(async () => {
     const seq = buildSeq.begin();
-    setBuildingGraph(true);
-    setGenerateError(null);
-    setFlowNote(null);
+    setFlow({ phase: "buildingGraph", note: null, error: null });
     try {
       const report = await buildGraph();
       if (!buildSeq.isCurrent(seq)) {
@@ -330,19 +339,27 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       }
       if (report.empty_corpus) {
         // 空语料继续生成只会得到 empty_graph，应停在导入引导。
-        setFlowNote(
-          "语料为空：图谱为空、无可生成内容；请先在「资料库」导入笔记。",
-        );
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          note: "语料为空：图谱为空、无可生成内容；请先在「资料库」导入笔记。",
+        }));
         return;
       }
     } catch (caught: unknown) {
       if (buildSeq.isCurrent(seq)) {
-        setGenerateError(connectionFallback(caught));
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          error: connectionFallback(caught),
+        }));
       }
       return;
     } finally {
       if (buildSeq.isCurrent(seq)) {
-        setBuildingGraph(false);
+        setFlow((prev) =>
+          prev.phase === "buildingGraph" ? { ...prev, phase: "idle" } : prev,
+        );
       }
     }
     await runGenerateAndRefresh();
@@ -354,11 +371,8 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
     return (
       <WikiMissingState
         graphMissingKnown={graphMissingKnown}
-        flowNote={flowNote}
-        generateError={generateError}
+        flow={flow}
         loadError={loadError}
-        generating={generating}
-        buildingGraph={buildingGraph}
         onRetry={() => void loadListing()}
         onBuildGraph={() => void runBuildGraphThenGenerate()}
         onGenerate={() => void runGenerateAndRefresh()}
@@ -430,22 +444,24 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
             variant="default"
             type="button"
             className="button-secondary"
-            disabled={generating || buildingGraph}
+            disabled={flow.phase !== "idle"}
             onClick={() => void runGenerateAndRefresh()}
           >
-            {generating ? "生成中…（可能需要几分钟）" : "重新生成 wiki"}
+            {flow.phase === "generating"
+              ? "生成中…（可能需要几分钟）"
+              : "重新生成 wiki"}
           </Button>
         </Group>
       </Group>
 
-      {flowNote !== null && (
+      {flow.note !== null && (
         <p className="hint" role="status">
-          {flowNote}
+          {flow.note}
         </p>
       )}
-      {generateError !== null && (
+      {flow.error !== null && (
         <Alert color="red" role="alert">
-          {generateError}
+          {flow.error}
         </Alert>
       )}
       {/* 已建态遇图谱产物缺失：此处必须显式反馈，否则就是静默失败 */}
