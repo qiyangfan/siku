@@ -127,6 +127,14 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
    UI `isApiError`/`connectionFallback` 六视图收敛、死代码删除；行为等价（错误码/
    状态/文案逐字核对），全量 pytest 955 passed + ui vitest 133，独立复查 10 项
    9 过、3 发现已修。证据见归档 `review.md`。
+3. ~~refactor-structural-round3~~ ✅（2026-12-26，归档
+   `2026-12-26-refactor-structural-round3`，skip_specs）：结构腐化治理第三轮，
+   四分支（fix-api/fix-graph/fix-sync/fix-ui）并行收敛后逐支 --no-ff 合入——API
+   `_begin_job`/`_fail_job` 任务收敛与 confirm 契约补齐、三协议 close() 删鸭子
+   探测、sync 六值词表与 vault 布局单点、UI 三 hooks + async-gate 门控 + 九操作
+   模板、Tauri 锁恢复收敛与健康探测超时常量化入库；94 文件 +2856/-2016。
+   行为等价（错误码/状态/文案逐字核对，confirm 两端同形），全量 pytest 970 +
+   e2e 2、ui vitest 137、cargo test 11。证据见归档 `review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 
