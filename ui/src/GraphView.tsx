@@ -5,15 +5,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  Alert,
-  Button,
-  Group,
-  Loader,
-  Paper,
-  Stack,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Button, Group, Paper, Stack, TextInput } from "@mantine/core";
 import {
   buildGraph,
   connectionFallback,
@@ -28,6 +20,7 @@ import {
   type GraphSubgraph,
 } from "./api";
 import { GraphCanvas } from "./GraphCanvas";
+import { LoadingLine, RetryCard } from "./async-gate";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { useAskReadiness } from "./use-ask-readiness";
 import { useSequencedAsync } from "./use-sequenced-async";
@@ -311,37 +304,16 @@ export function GraphView({
 
   if (loadError !== null && model === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="图谱读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadGraph()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void loadGraph()}
+      />
     );
   }
 
   if (model === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在加载图谱…
-      </Group>
-    );
+    return <LoadingLine label="正在加载图谱…" />;
   }
 
   return (
@@ -379,22 +351,11 @@ export function GraphView({
       {/* 已建态数据保留时 loadError 无渲染落点（全屏错误卡仅在 model===null）：
           生成成功但刷新失败必须显式告警，防统计与画布静默陈旧 */}
       {loadError !== null && (
-        <Alert
-          className="status-card"
-          color="red"
-          role="alert"
+        <RetryCard
           title="图谱刷新失败"
-        >
-          <p>{loadError}</p>
-          <Button
-            variant="default"
-            type="button"
-            className="button-secondary"
-            onClick={() => void loadGraph()}
-          >
-            重试读取
-          </Button>
-        </Alert>
+          message={loadError}
+          onRetry={() => void loadGraph()}
+        />
       )}
 
       <div className="graph-controls">

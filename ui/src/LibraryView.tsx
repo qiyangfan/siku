@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { IconChevronDown } from "@tabler/icons-react";
-import { Alert, Button, Group, Loader, SimpleGrid, Stack } from "@mantine/core";
+import { Alert, Button, Group, SimpleGrid, Stack } from "@mantine/core";
 import {
   addLibrarySource,
   cancelLibraryJob,
@@ -21,6 +21,7 @@ import {
   type LibrarySyncSource,
   updateScanSettings,
 } from "./api";
+import { LoadingLine, RetryCard } from "./async-gate";
 import {
   LibraryConfirmModals,
   LibraryJobStatus,
@@ -297,22 +298,11 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
 
   if (loadError !== null && sources === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="资料库读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void refreshListing()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void refreshListing()}
+      />
     );
   }
 
@@ -342,17 +332,7 @@ export function LibraryView({ onKnowledgeInvalidated }: LibraryViewProps) {
   };
 
   if (sources === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取资料库…
-      </Group>
-    );
+    return <LoadingLine label="正在读取资料库…" />;
   }
 
   const outcome = job === null ? null : jobOutcome(job);

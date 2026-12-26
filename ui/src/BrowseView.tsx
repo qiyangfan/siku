@@ -1,7 +1,8 @@
-import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
+import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
 import { useCallback, useEffect, useState } from "react";
 import { connectionFallback, getNote, getNotes, type NotesPage } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
+import { LoadingLine, RetryCard } from "./async-gate";
 import { useSequencedAsync } from "./use-sequenced-async";
 import { useDetailResource } from "./use-detail-resource";
 
@@ -44,37 +45,16 @@ export function BrowseView() {
 
   if (listError !== null && page === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="浏览清单读取失败"
-      >
-        <p>{listError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadPage(1)}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={listError}
+        onRetry={() => void loadPage(1)}
+      />
     );
   }
 
   if (page === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取笔记清单…
-      </Group>
-    );
+    return <LoadingLine label="正在读取笔记清单…" />;
   }
 
   const totalPages = Math.max(Math.ceil(page.total / page.page_size), 1);
@@ -193,17 +173,7 @@ export function BrowseView() {
             >
               ← 返回笔记列表
             </Button>
-            {loadingDetail && (
-              <Group
-                className="settings-loading"
-                role="status"
-                aria-live="polite"
-                gap="sm"
-              >
-                <Loader size="sm" />
-                正在加载笔记…
-              </Group>
-            )}
+            {loadingDetail && <LoadingLine label="正在加载笔记…" />}
             {detailError !== null && (
               <Alert
                 className="status-card"

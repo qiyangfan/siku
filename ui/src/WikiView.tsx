@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
+import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
 import { useCallback, useEffect, useState } from "react";
 import {
   buildGraph,
@@ -15,6 +15,7 @@ import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { useAskReadiness } from "./use-ask-readiness";
 import { formatDateTime } from "./datetime";
+import { LoadingLine, RetryCard } from "./async-gate";
 import { useSequencedAsync } from "./use-sequenced-async";
 import { useDetailResource } from "./use-detail-resource";
 
@@ -155,17 +156,7 @@ function WikiDetailPane({
       >
         ← 返回 wiki 列表
       </Button>
-      {loadingDetail && (
-        <Group
-          className="settings-loading"
-          role="status"
-          aria-live="polite"
-          gap="sm"
-        >
-          <Loader size="sm" />
-          正在加载条目…
-        </Group>
-      )}
+      {loadingDetail && <LoadingLine label="正在加载条目…" />}
       {detailError !== null && (
         <Alert
           className="status-card"
@@ -384,37 +375,16 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
 
   if (loadError !== null && listing === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="wiki 清单读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadListing()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void loadListing()}
+      />
     );
   }
 
   if (listing === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取 wiki 条目…
-      </Group>
-    );
+    return <LoadingLine label="正在读取 wiki 条目…" />;
   }
 
   const detailOpen = loadingDetail || selected !== null || detailError !== null;
@@ -472,22 +442,11 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       )}
       {/* 生成成功但清单刷新失败必须显式告警，防清单静默陈旧 */}
       {loadError !== null && (
-        <Alert
-          className="status-card"
-          color="red"
-          role="alert"
+        <RetryCard
           title="wiki 清单刷新失败"
-        >
-          <p>{loadError}</p>
-          <Button
-            variant="default"
-            type="button"
-            className="button-secondary"
-            onClick={() => void loadListing()}
-          >
-            重试读取
-          </Button>
-        </Alert>
+          message={loadError}
+          onRetry={() => void loadListing()}
+        />
       )}
 
       {listing.entries.length === 0 ? (
