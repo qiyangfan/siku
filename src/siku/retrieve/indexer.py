@@ -23,7 +23,8 @@ from siku.retrieve.errors import (
     RetrievalError,
 )
 from siku.retrieve.index_artifacts import (
-    commit_markers_match,
+    copy_sources_between_stores,
+    ensure_commit_consistency,
     remove_staged_artifacts,
     replace_staged_pair,
     staged_artifact_paths,
@@ -52,7 +53,6 @@ from siku.retrieve.tokenizer import TOKENIZER_VERSION, ensure_fts5_available, to
 from siku.retrieve.vector_store import (
     LanceVectorStore,
     VectorRow,
-    read_commit_marker,
     write_commit_marker,
 )
 
@@ -89,14 +89,7 @@ def _classify_sources(
 
 
 def _check_commit_consistency(index: SqliteIndex, vectors_dir: Path) -> None:
-    db_commit = index.get_meta("vectors_commit")
-    vectors_commit = read_commit_marker(vectors_dir) if vectors_dir.is_dir() else None
-    if not commit_markers_match(db_commit, vectors_commit):
-        raise IndexCorruptError(
-            "Index metadata and vector store commit markers do not match; "
-            "the index is in an inconsistent state. "
-            "Run 'siku index --rebuild' to regenerate it."
-        )
+    ensure_commit_consistency(index, vectors_dir)
 
 
 def ensure_index_text_version(index: SqliteIndex) -> None:
@@ -110,7 +103,7 @@ def ensure_index_text_version(index: SqliteIndex) -> None:
         )
 
 
-def _check_model_metadata(
+def check_model_metadata(
     index: SqliteIndex,
     provider: EmbeddingProvider,
     tokenizer_version: str,
@@ -174,6 +167,28 @@ def _validate_unique_source_ids(documents: Sequence[DocumentRecord]) -> None:
         seen_ids[document.source_id] = document.note_path
 
 
+def _log_duplicate_source_hashes(documents: Sequence[DocumentRecord]) -> None:
+    """同一 source_hash 出现在多个 source_id 时打一条 debug 日志。
+
+    source_id 由路径派生（见 ingest.pipeline），同内容两路径即两个文档，
+    这是架构裁决接受的行为；此处只做可观测性记录，不做合并或告警。
+    """
+    by_hash: dict[str, list[str]] = {}
+    for document in documents:
+        by_hash.setdefault(document.source_hash, []).append(document.source_id)
+    duplicates = {h: ids for h, ids in by_hash.items() if len(ids) > 1}
+    if not duplicates:
+        return
+    example_hash, example_ids = next(iter(duplicates.items()))
+    logger.debug(
+        "duplicate source_hash across %d group(s): content indexed under multiple "
+        "path-derived source_ids; example hash=%s ids=%s",
+        len(duplicates),
+        example_hash,
+        example_ids,
+    )
+
+
 def _reuse_unchanged_sources(
     tmp_index: SqliteIndex,
     tmp_vector_store: LanceVectorStore,
@@ -182,22 +197,13 @@ def _reuse_unchanged_sources(
     unchanged: Sequence[DocumentRecord],
 ) -> int:
     """把未变来源的 chunk/FTS/向量整体搬运到临时索引，返回复用块数。"""
-    unchanged_ids = [document.source_id for document in unchanged]
-    tmp_index.copy_sources_from(old_index, unchanged_ids)
-    old_vectors = LanceVectorStore.open(final_vectors)
-    try:
-        reused_chunks = old_index.chunks_of_sources(unchanged_ids)
-        reused_rows = old_vectors.rows_for_chunks({chunk.chunk_id for chunk in reused_chunks})
-        if len(reused_rows) != len(reused_chunks):
-            raise IndexCorruptError(
-                "Vector store is missing rows for unchanged chunks "
-                f"({len(reused_rows)} of {len(reused_chunks)} present); "
-                "run 'siku index --rebuild' to regenerate the index."
-            )
-        tmp_vector_store.add_rows(reused_rows)
-        return len(reused_chunks)
-    finally:
-        old_vectors.close()
+    return copy_sources_between_stores(
+        old_index,
+        final_vectors,
+        tmp_index,
+        tmp_vector_store,
+        [document.source_id for document in unchanged],
+    )
 
 
 def _upsert_fresh_sources(
@@ -299,6 +305,7 @@ def sync_index(
     ensure_fts5_available()
     documents = scan_note_frontmatters(vault)
     _validate_unique_source_ids(documents)
+    _log_duplicate_source_hashes(documents)
 
     data_dir.mkdir(parents=True, exist_ok=True)
     final_db = database_path(data_dir)
@@ -313,7 +320,7 @@ def sync_index(
         # 一致性校验纳入同一 try/finally：校验失败也必须释放 old_index 连接
         if old_index is not None:
             ensure_index_text_version(old_index)
-            _check_model_metadata(old_index, embedding_provider, TOKENIZER_VERSION)
+            check_model_metadata(old_index, embedding_provider, TOKENIZER_VERSION)
             _check_commit_consistency(old_index, final_vectors)
 
         old_manifest = old_index.source_manifest() if old_index is not None else {}

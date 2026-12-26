@@ -285,6 +285,7 @@ def create_app(
         api_key_env=api_key_env,
         scan_runner=_scan_job_body,
         purge_runner=sync_service.run_purge,
+        purge_only_user_removals=sync_service.purge_only_user_removals,
         remove_runner=sync_service.run_removal,
         graph_refresh_runner=graph_refresh_runner
         or _supply_graph_refresh_runner(vault, data_dir, llm_supply, sync_registry),

@@ -239,6 +239,8 @@ def test_index_reduction_needs_no_model_endpoint(tmp_path: Path) -> None:
         assert index.get_meta("embedding_model_id") == "fake-embed"
         assert index.get_meta("embedding_dimensions") == "4"
         db_commit = index.get_meta("vectors_commit")
+        # 消减目标键只服务暂存期，发布后不得残留于最终索引（R23）。
+        assert not index.get_meta("reduction_targets")
     finally:
         index.close()
     assert read_commit_marker(vectors_dir_path(data_dir)) == db_commit

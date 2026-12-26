@@ -18,7 +18,9 @@ from pathlib import Path
 from siku.retrieve.errors import IndexCorruptError, RetrievalError
 from siku.retrieve.index_artifacts import (
     commit_markers_match,
+    copy_sources_between_stores,
     database_path,
+    ensure_commit_consistency,
     remove_staged_artifacts,
     replace_staged_pair,
     replace_staged_sqlite,
@@ -70,7 +72,7 @@ def stage_index_reduction(
     tmp_store: LanceVectorStore | None = None
     old_vectors: LanceVectorStore | None = None
     try:
-        _check_commit_consistency_standalone(old_index, final_vectors)
+        ensure_commit_consistency(old_index, final_vectors)
         manifest = old_index.source_manifest()
         removed_present = sorted(set(remove_source_ids) & set(manifest))
         if not removed_present:
@@ -87,7 +89,9 @@ def stage_index_reduction(
         tmp_index = SqliteIndex.create(tmp_db)
         tmp_store = LanceVectorStore.create(tmp_vectors, old_dimensions)
         if remaining_ids:
-            _copy_surviving_sources(old_index, final_vectors, tmp_index, tmp_store, remaining_ids)
+            copy_sources_between_stores(
+                old_index, final_vectors, tmp_index, tmp_store, remaining_ids
+            )
         _validate_staged_build(tmp_index, tmp_store, remaining_ids)
 
         commit_id = uuid.uuid4().hex
@@ -115,30 +119,6 @@ def stage_index_reduction(
         raise
     finally:
         old_index.close()
-
-
-def _copy_surviving_sources(
-    old_index: SqliteIndex,
-    final_vectors: Path,
-    tmp_index: SqliteIndex,
-    tmp_store: LanceVectorStore,
-    remaining_ids: list[str],
-) -> None:
-    """复制剩余来源的文档/块/FTS5 与向量行；向量行必须与存活块一一对应。"""
-    tmp_index.copy_sources_from(old_index, remaining_ids)
-    old_vectors = LanceVectorStore.open(final_vectors)
-    try:
-        reused_chunks = old_index.chunks_of_sources(remaining_ids)
-        reused_rows = old_vectors.rows_for_chunks({chunk.chunk_id for chunk in reused_chunks})
-        if len(reused_rows) != len(reused_chunks):
-            raise IndexCorruptError(
-                "Vector store is missing rows for surviving chunks"
-                f" ({len(reused_rows)} of {len(reused_chunks)} present);"
-                " run 'siku index --rebuild' to regenerate the index."
-            )
-        tmp_store.add_rows(reused_rows)
-    finally:
-        old_vectors.close()
 
 
 def _annotate_staged_meta(
@@ -206,17 +186,6 @@ def _validate_staged_build(
         )
 
 
-def _check_commit_consistency_standalone(index: SqliteIndex, final_vectors: Path) -> None:
-    db_commit = index.get_meta("vectors_commit")
-    vectors_commit = read_commit_marker(final_vectors) if final_vectors.is_dir() else None
-    if not commit_markers_match(db_commit, vectors_commit):
-        raise IndexCorruptError(
-            "Index metadata and vector store commit markers do not match; "
-            "the index is in an inconsistent state. "
-            "Run 'siku index --rebuild' to regenerate it."
-        )
-
-
 def inspect_staged_reduction(data_dir: Path) -> StagedReduction | None:
     """读取已验证的消减暂存对；无产物返回 None。
 
@@ -264,12 +233,26 @@ def inspect_staged_reduction(data_dir: Path) -> StagedReduction | None:
     return StagedReduction(commit_id=commits[0], removed_source_ids=targets)
 
 
+def _clear_reduction_targets(final_db: Path) -> None:
+    """发布完成后清掉最终索引里的消减目标元数据键。
+
+    该键只服务于暂存期（`inspect_staged_reduction` 只读暂存索引），
+    发布后留在正式索引里属于残留垃圾，清空以保持最终 meta 干净。
+    """
+    final_index = SqliteIndex.open_if_exists(final_db)
+    if final_index is None:
+        return
+    final_index.set_meta(_TARGETS_META_KEY, "")
+    final_index.checkpoint_and_close()
+
+
 def publish_staged_reduction(data_dir: Path, staged: StagedReduction) -> None:
     """把已验证暂存对按「先向量、后 SQLite」切换为正式索引。"""
     final_db = database_path(data_dir)
     final_vectors = vectors_dir_path(data_dir)
     tmp_db, tmp_vectors = _staged_paths(data_dir)
     replace_staged_pair(final_db, final_vectors, tmp_db, tmp_vectors)
+    _clear_reduction_targets(final_db)
     logger.info(
         "index reduction published: removed=%d commit=%s",
         len(staged.removed_source_ids),
