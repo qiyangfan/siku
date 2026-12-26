@@ -1,78 +1,46 @@
 import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  connectionFallback,
-  getNote,
-  getNotes,
-  type NoteDetail,
-  type NotesPage,
-} from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { connectionFallback, getNote, getNotes, type NotesPage } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
+import { useSequencedAsync } from "./use-sequenced-async";
+import { useDetailResource } from "./use-detail-resource";
 
 const PAGE_SIZE = 20;
 
 export function BrowseView() {
   const [page, setPage] = useState<NotesPage | null>(null);
-  const [selected, setSelected] = useState<NoteDetail | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  // 各异步操作独立序号：慢响应不得覆盖新操作，也避免 loading 旗标互相卡死。
-  const pageSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
+  const pageSeq = useSequencedAsync();
+  const noteResource = useDetailResource(getNote, connectionFallback);
+  const selected = noteResource.selected;
+  const detailError = noteResource.error;
+  const loadingDetail = noteResource.loading;
 
-  const loadPage = useCallback(async (target: number) => {
-    const seq = ++pageSeqRef.current;
-    try {
-      const next = await getNotes(target, PAGE_SIZE);
-      if (seq !== pageSeqRef.current) {
-        return;
+  const loadPage = useCallback(
+    async (target: number) => {
+      const seq = pageSeq.begin();
+      try {
+        const next = await getNotes(target, PAGE_SIZE);
+        if (!pageSeq.isCurrent(seq)) {
+          return;
+        }
+        setPage(next);
+        setListError(null);
+      } catch (caught: unknown) {
+        if (!pageSeq.isCurrent(seq)) {
+          return;
+        }
+        setListError(connectionFallback(caught));
       }
-      setPage(next);
-      setListError(null);
-    } catch (caught: unknown) {
-      if (seq !== pageSeqRef.current) {
-        return;
-      }
-      setListError(connectionFallback(caught));
-    }
-  }, []);
+    },
+    [pageSeq],
+  );
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
     void Promise.resolve().then(() => loadPage(1));
   }, [loadPage]);
-
-  const openNote = useCallback(async (sourceId: string) => {
-    const seq = ++detailSeqRef.current;
-    setLoadingDetail(true);
-    setDetailError(null);
-    try {
-      const detail = await getNote(sourceId);
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      setSelected(detail);
-    } catch (caught: unknown) {
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      // 清掉旧内容：错误卡不得与上一篇正文同屏造成误读
-      setSelected(null);
-      setDetailError(connectionFallback(caught));
-    } finally {
-      if (seq === detailSeqRef.current) {
-        setLoadingDetail(false);
-      }
-    }
-  }, []);
-
-  const returnToNoteList = () => {
-    detailSeqRef.current += 1;
-    setSelected(null);
-    setDetailError(null);
-    setLoadingDetail(false);
-  };
+  const returnToNoteList = noteResource.reset;
 
   if (listError !== null && page === null) {
     return (
@@ -174,7 +142,7 @@ export function BrowseView() {
                       }
                       variant="subtle"
                       title={note.note_path}
-                      onClick={() => void openNote(note.source_id)}
+                      onClick={() => void noteResource.open(note.source_id)}
                     >
                       <span className="browse-item-name">
                         {note.source_name}

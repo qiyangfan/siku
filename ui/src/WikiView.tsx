@@ -1,5 +1,5 @@
 import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   buildGraph,
   connectionFallback,
@@ -13,6 +13,8 @@ import {
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { formatDateTime } from "./datetime";
+import { useSequencedAsync } from "./use-sequenced-async";
+import { useDetailResource } from "./use-detail-resource";
 
 // 图谱产物缺失的稳定错误码（HTTP 层归一）：生成请求实测发现后切换为构建引导
 function isGraphMissingCode(caught: unknown): boolean {
@@ -217,33 +219,32 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   const [listing, setListing] = useState<WikiEntries | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<WikiEntryDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [buildingGraph, setBuildingGraph] = useState(false);
   // 图谱产物缺失被生成请求实测发现后置位，空态由「生成 wiki」切换为「构建图谱」两段式引导
   const [graphMissingKnown, setGraphMissingKnown] = useState(false);
   const [flowNote, setFlowNote] = useState<string | null>(null);
   const [generateError, setGenerateError] = useState<string | null>(null);
-  // 各异步操作独立序号：慢响应不得覆盖新操作，也避免 loading 旗标互相卡死。
-  const listingSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
-  const generateSeqRef = useRef(0);
-  const buildSeqRef = useRef(0);
+  const listingSeq = useSequencedAsync();
+  const generateSeq = useSequencedAsync();
+  const buildSeq = useSequencedAsync();
+  const entryResource = useDetailResource(getWikiEntry, connectionFallback);
+  const selected = entryResource.selected;
+  const detailError = entryResource.error;
+  const loadingDetail = entryResource.loading;
 
   const loadListing = useCallback(async () => {
-    const seq = ++listingSeqRef.current;
+    const seq = listingSeq.begin();
     try {
       const next = await getWikiEntries();
-      if (seq !== listingSeqRef.current) {
+      if (!listingSeq.isCurrent(seq)) {
         return;
       }
       setListing(next);
       setMissing(false);
       setLoadError(null);
     } catch (caught: unknown) {
-      if (seq !== listingSeqRef.current) {
+      if (!listingSeq.isCurrent(seq)) {
         return;
       }
       if (isApiError(caught) && caught.code === "wiki_missing") {
@@ -252,7 +253,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
         setLoadError(connectionFallback(caught));
       }
     }
-  }, []);
+  }, [listingSeq]);
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
@@ -262,13 +263,13 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   // wiki 生成（等价 `siku wiki`，全量幂等）；返回是否成功，供图谱构建后续跑判定。
   // 真实 LLM 摘要可达分钟级，请求期不设前端超时
   const runGenerate = useCallback(async (): Promise<boolean> => {
-    const seq = ++generateSeqRef.current;
+    const seq = generateSeq.begin();
     setGenerating(true);
     setGenerateError(null);
     setFlowNote(null);
     try {
       const report = await generateWiki();
-      if (seq !== generateSeqRef.current) {
+      if (!generateSeq.isCurrent(seq)) {
         return false;
       }
       // 无论是否 empty_graph，成功响应都要清除过期的图谱缺失状态。
@@ -282,7 +283,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       );
       return true;
     } catch (caught: unknown) {
-      if (seq !== generateSeqRef.current) {
+      if (!generateSeq.isCurrent(seq)) {
         return false;
       }
       if (isGraphMissingCode(caught)) {
@@ -292,11 +293,11 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       }
       return false;
     } finally {
-      if (seq === generateSeqRef.current) {
+      if (generateSeq.isCurrent(seq)) {
         setGenerating(false);
       }
     }
-  }, []);
+  }, [generateSeq]);
 
   // 生成成功后刷新清单并清空旧选中条目：重新生成可能改写内容，防新旧同屏误读
   const runGenerateAndRefresh = useCallback(async () => {
@@ -304,19 +305,19 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
     if (!ok) {
       return;
     }
-    setSelected(null);
+    entryResource.reset();
     await loadListing();
-  }, [runGenerate, loadListing]);
+  }, [runGenerate, loadListing, entryResource]);
 
   // 空态两段式后半段：图谱构建成功后自动续跑 wiki 生成（用户意图就是要 wiki）
   const runBuildGraphThenGenerate = useCallback(async () => {
-    const seq = ++buildSeqRef.current;
+    const seq = buildSeq.begin();
     setBuildingGraph(true);
     setGenerateError(null);
     setFlowNote(null);
     try {
       const report = await buildGraph();
-      if (seq !== buildSeqRef.current) {
+      if (!buildSeq.isCurrent(seq)) {
         return;
       }
       if (report.empty_corpus) {
@@ -327,48 +328,19 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
         return;
       }
     } catch (caught: unknown) {
-      if (seq === buildSeqRef.current) {
+      if (buildSeq.isCurrent(seq)) {
         setGenerateError(connectionFallback(caught));
       }
       return;
     } finally {
-      if (seq === buildSeqRef.current) {
+      if (buildSeq.isCurrent(seq)) {
         setBuildingGraph(false);
       }
     }
     await runGenerateAndRefresh();
-  }, [runGenerateAndRefresh]);
+  }, [runGenerateAndRefresh, buildSeq]);
 
-  const openEntry = useCallback(async (communityId: number) => {
-    const seq = ++detailSeqRef.current;
-    setLoadingDetail(true);
-    setDetailError(null);
-    try {
-      const detail = await getWikiEntry(communityId);
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      setSelected(detail);
-    } catch (caught: unknown) {
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      // 清掉旧内容：错误卡不得与上一条正文同屏造成误读
-      setSelected(null);
-      setDetailError(connectionFallback(caught));
-    } finally {
-      if (seq === detailSeqRef.current) {
-        setLoadingDetail(false);
-      }
-    }
-  }, []);
-
-  const returnToWikiList = () => {
-    detailSeqRef.current += 1;
-    setSelected(null);
-    setDetailError(null);
-    setLoadingDetail(false);
-  };
+  const returnToWikiList = entryResource.reset;
 
   if (missing) {
     return (
@@ -527,7 +499,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
                   }
                   variant="subtle"
                   title={entry.title}
-                  onClick={() => void openEntry(entry.community_id)}
+                  onClick={() => void entryResource.open(entry.community_id)}
                 >
                   <span className="wiki-item-title">{entry.title}</span>
                   <span className="wiki-item-time">
