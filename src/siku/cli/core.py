@@ -24,6 +24,7 @@ from siku.model_supply import (
     build_embedding_provider,
     build_reranker_provider,
     resolve_embedding_channel,
+    resolve_llm_channel,
     resolve_rerank_channel,
 )
 from siku.retrieve.errors import (
@@ -32,23 +33,9 @@ from siku.retrieve.errors import (
     ModelNotAvailableError,
 )
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
-from siku.sync.registry import SyncRegistry, library_db_path
-from siku.sync.removal import ensure_library_writable
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard
 
 logger = logging.getLogger(__name__)
-
-
-def embedding_cli_values(
-    base_url: str | None, model: str | None, api_key_env: str | None
-) -> ChannelValues:
-    return ChannelValues(base_url=base_url, model=model, api_key_env=api_key_env)
-
-
-def rerank_cli_values(
-    base_url: str | None, model: str | None, api_key_env: str | None
-) -> ChannelValues:
-    return ChannelValues(base_url=base_url, model=model, api_key_env=api_key_env)
 
 
 def embedding_component(
@@ -122,23 +109,14 @@ def announce_supply_channels(
     )
 
 
-def close_quietly(resource: object) -> None:
-    close = getattr(resource, "close", None)
-    if callable(close):
-        close()
-
-
-# CLI 写入的锁等待上限；正常交接够用，真冲突时快速报忙。
-_CLI_WRITE_LOCK_TIMEOUT_SECS = 2.0
-
-
 @contextmanager
-def library_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
-    """CLI 写命令的统一前置：跨进程写锁与中断移除的恢复。"""
+def cli_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
+    """CLI 面守卫：忙时按 CLI 口径报错退出。
+
+    锁本体与守卫实现在 :mod:`siku.sync.locking`；CLI 面只做忙态转译。
+    """
     try:
-        with library_write_lock(vault, timeout=_CLI_WRITE_LOCK_TIMEOUT_SECS):
-            if data_dir is not None:
-                ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        with library_write_guard(vault, data_dir):
             yield
     except LibraryWriteBusyError as exc:
         fail("另一个 siku 进程正在写入该资料库，请等待其完成后再重试本命令。", exc)
@@ -155,6 +133,24 @@ def llm_config_error_message(exc: ModelNotAvailableError) -> str:
 def config_file_error_message(exc: ModelConfigFileError) -> str:
     """无效配置文件的 CLI 文案；使用原异常以保留字段级 `detail`。"""
     return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV).message
+
+
+def resolve_llm_or_fail(
+    base_url: str | None, model: str | None, api_key_env: str | None, protocol: str | None
+) -> ResolvedChannel:
+    """解析 LLM 通道；不可用即按 CLI 口径中文报错退出。
+
+    graph/wiki 等强依赖 LLM 的命令共用：serve 的容错路径（协议非法仅禁用通道）
+    不走本助手。
+    """
+    try:
+        return resolve_llm_channel(
+            ChannelValues(
+                base_url=base_url, model=model, api_key_env=api_key_env, protocol=protocol
+            )
+        )
+    except ModelNotAvailableError as exc:
+        fail(llm_config_error_message(exc), exc)
 
 
 def fail(message: str, exc: Exception) -> NoReturn:

@@ -222,6 +222,23 @@ def test_search_success_and_error_contract(tmp_path: Path) -> None:
     assert unavailable.json()["code"] == "index_unavailable"
 
 
+def test_search_rejects_top_k_exceeding_candidate_k(tmp_path: Path) -> None:
+    """top_k > candidate_k 的矛盾参数返回 422（SearchRequest 校验器）。"""
+    client = build_test_app(tmp_path, search_service=FakeSearchService([]))
+    conflicting = client.post("/api/search", json={"query": "正文", "top_k": 20, "candidate_k": 10})
+    assert conflicting.status_code == 422
+    assert conflicting.json()["code"] == "invalid_request"
+
+
+def test_validation_error_response_carries_request_id(tmp_path: Path) -> None:
+    """422 校验错误响应体附带 request_id，便于与日志对账。"""
+    client = build_test_app(tmp_path, search_service=FakeSearchService([]))
+    # top_k=0 触发 pydantic 字段校验（进入 RequestValidationError handler）。
+    response = client.post("/api/search", json={"query": "正文", "top_k": 0})
+    assert response.status_code == 422
+    assert "request_id" in response.json()
+
+
 def test_ask_success_returns_grounded_answer_and_request_id(tmp_path: Path) -> None:
     answer_provider = FakeAnswerProvider(
         '{"answer":"本地运行","citation_ids":["C1"],"insufficient_evidence":false}'
@@ -317,7 +334,7 @@ def test_ask_validation_and_provider_contract_errors(
     assert provider_error.json()["code"] == "llm_provider_error"
     assert "AnswerOutputError" not in provider_error.text
     assert "request_id" not in provider_error.json()
-    assert "API ask rejected request: request_id=" in caplog.text
+    assert "API validation rejected request: request_id=" in caplog.text
 
 
 def test_ask_model_not_available_maps_to_settings_guidance(tmp_path: Path) -> None:

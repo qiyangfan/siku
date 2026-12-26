@@ -1,129 +1,60 @@
-import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  getNote,
-  getNotes,
-  type ApiError,
-  type NoteDetail,
-  type NotesPage,
-} from "./api";
+import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
+import { useCallback, useEffect, useState } from "react";
+import { connectionFallback, getNote, getNotes, type NotesPage } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
+import { LoadingLine, RetryCard } from "./async-gate";
+import { useSequencedAsync } from "./use-sequenced-async";
+import { useDetailResource } from "./use-detail-resource";
 
 const PAGE_SIZE = 20;
 
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
-
 export function BrowseView() {
   const [page, setPage] = useState<NotesPage | null>(null);
-  const [selected, setSelected] = useState<NoteDetail | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  // 各异步操作独立序号：慢响应不得覆盖新操作，也避免 loading 旗标互相卡死。
-  const pageSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
+  const pageSeq = useSequencedAsync();
+  const noteResource = useDetailResource(getNote, connectionFallback);
+  const selected = noteResource.selected;
+  const detailError = noteResource.error;
+  const loadingDetail = noteResource.loading;
 
-  const loadPage = useCallback(async (target: number) => {
-    const seq = ++pageSeqRef.current;
-    try {
-      const next = await getNotes(target, PAGE_SIZE);
-      if (seq !== pageSeqRef.current) {
-        return;
+  const loadPage = useCallback(
+    async (target: number) => {
+      const seq = pageSeq.begin();
+      try {
+        const next = await getNotes(target, PAGE_SIZE);
+        if (!pageSeq.isCurrent(seq)) {
+          return;
+        }
+        setPage(next);
+        setListError(null);
+      } catch (caught: unknown) {
+        if (!pageSeq.isCurrent(seq)) {
+          return;
+        }
+        setListError(connectionFallback(caught));
       }
-      setPage(next);
-      setListError(null);
-    } catch (caught: unknown) {
-      if (seq !== pageSeqRef.current) {
-        return;
-      }
-      setListError(connectionFallback(caught));
-    }
-  }, []);
+    },
+    [pageSeq],
+  );
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
     void Promise.resolve().then(() => loadPage(1));
   }, [loadPage]);
-
-  const openNote = useCallback(async (sourceId: string) => {
-    const seq = ++detailSeqRef.current;
-    setLoadingDetail(true);
-    setDetailError(null);
-    try {
-      const detail = await getNote(sourceId);
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      setSelected(detail);
-    } catch (caught: unknown) {
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      // 清掉旧内容：错误卡不得与上一篇正文同屏造成误读
-      setSelected(null);
-      setDetailError(connectionFallback(caught));
-    } finally {
-      if (seq === detailSeqRef.current) {
-        setLoadingDetail(false);
-      }
-    }
-  }, []);
-
-  const returnToNoteList = () => {
-    detailSeqRef.current += 1;
-    setSelected(null);
-    setDetailError(null);
-    setLoadingDetail(false);
-  };
+  const returnToNoteList = noteResource.reset;
 
   if (listError !== null && page === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="浏览清单读取失败"
-      >
-        <p>{listError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadPage(1)}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={listError}
+        onRetry={() => void loadPage(1)}
+      />
     );
   }
 
   if (page === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取笔记清单…
-      </Group>
-    );
+    return <LoadingLine label="正在读取笔记清单…" />;
   }
 
   const totalPages = Math.max(Math.ceil(page.total / page.page_size), 1);
@@ -191,7 +122,7 @@ export function BrowseView() {
                       }
                       variant="subtle"
                       title={note.note_path}
-                      onClick={() => void openNote(note.source_id)}
+                      onClick={() => void noteResource.open(note.source_id)}
                     >
                       <span className="browse-item-name">
                         {note.source_name}
@@ -242,17 +173,7 @@ export function BrowseView() {
             >
               ← 返回笔记列表
             </Button>
-            {loadingDetail && (
-              <Group
-                className="settings-loading"
-                role="status"
-                aria-live="polite"
-                gap="sm"
-              >
-                <Loader size="sm" />
-                正在加载笔记…
-              </Group>
-            )}
+            {loadingDetail && <LoadingLine label="正在加载笔记…" />}
             {detailError !== null && (
               <Alert
                 className="status-card"

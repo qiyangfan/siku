@@ -1,39 +1,23 @@
-import { Alert, Button, Group, Loader, Paper, Stack } from "@mantine/core";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
+import { useCallback, useEffect, useState } from "react";
 import {
   buildGraph,
+  connectionFallback,
   generateWiki,
   getWikiEntries,
   getWikiEntry,
-  type ApiError,
-  type WikiEntryDetail,
+  isApiError,
+  type AskReadiness,
   type WikiEntries,
+  type WikiEntryDetail,
 } from "./api";
 import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LlmReadinessHint } from "./LlmReadinessHint";
+import { useAskReadiness } from "./use-ask-readiness";
 import { formatDateTime } from "./datetime";
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
-
-// 非法输入由 datetime 单源按原样回退，本包装保持既有签名语义
-function formatGeneratedAt(iso: string): string {
-  return formatDateTime(iso);
-}
+import { LoadingLine, RetryCard } from "./async-gate";
+import { useSequencedAsync } from "./use-sequenced-async";
+import { useDetailResource } from "./use-detail-resource";
 
 // 图谱产物缺失的稳定错误码（HTTP 层归一）：生成请求实测发现后切换为构建引导
 function isGraphMissingCode(caught: unknown): boolean {
@@ -44,29 +28,39 @@ function isGraphMissingCode(caught: unknown): boolean {
   );
 }
 
+// wiki 生成/图谱构建流程状态（F11）：加载态（missing/loadError）不并入
+type WikiFlow = {
+  phase: "idle" | "buildingGraph" | "generating";
+  note: string | null;
+  error: string | null;
+};
+
 function WikiMissingState({
   graphMissingKnown,
-  flowNote,
-  generateError,
+  flow,
   loadError,
-  generating,
-  buildingGraph,
   onRetry,
   onBuildGraph,
   onGenerate,
   onGoToSettings,
+  readiness,
 }: {
   graphMissingKnown: boolean;
-  flowNote: string | null;
-  generateError: string | null;
+  flow: WikiFlow;
   loadError: string | null;
-  generating: boolean;
-  buildingGraph: boolean;
   onRetry: () => void;
   onBuildGraph: () => void;
   onGenerate: () => void;
   onGoToSettings: () => void;
+  readiness: AskReadiness | null;
 }) {
+  const flowBusy = flow.phase !== "idle";
+  // 按钮文案查表：进行中显示对应操作提示，空闲回落到动作词（F11）
+  const flowBusyLabel: Record<WikiFlow["phase"], string> = {
+    idle: "",
+    buildingGraph: "构建中…（可能需要几分钟）",
+    generating: "生成中…（可能需要几分钟）",
+  };
   return (
     <section className="wiki-view" aria-labelledby="wiki-title">
       <div className="wiki-header">
@@ -93,15 +87,18 @@ function WikiMissingState({
             通道；生成可能需要几分钟。
           </p>
         )}
-        <LlmReadinessHint onGoToSettings={onGoToSettings} />
-        {flowNote !== null && (
+        <LlmReadinessHint
+          readiness={readiness}
+          onGoToSettings={onGoToSettings}
+        />
+        {flow.note !== null && (
           <p className="hint" role="status">
-            {flowNote}
+            {flow.note}
           </p>
         )}
-        {generateError !== null && (
+        {flow.error !== null && (
           <Alert color="red" role="alert">
-            {generateError}
+            {flow.error}
           </Alert>
         )}
         {/* 生成成功但清单刷新失败（loadListing 内部吞错）不得静默 */}
@@ -115,31 +112,21 @@ function WikiMissingState({
             variant="default"
             type="button"
             className="button-secondary"
-            disabled={generating || buildingGraph}
+            disabled={flowBusy}
             onClick={onRetry}
           >
             重试读取
           </Button>
         )}
         {graphMissingKnown ? (
-          <Button
-            type="button"
-            disabled={buildingGraph || generating}
-            onClick={onBuildGraph}
-          >
-            {buildingGraph
-              ? "构建中…（可能需要几分钟）"
-              : generating
-                ? "生成中…（可能需要几分钟）"
-                : "构建图谱"}
+          <Button type="button" disabled={flowBusy} onClick={onBuildGraph}>
+            {flow.phase === "idle" ? "构建图谱" : flowBusyLabel[flow.phase]}
           </Button>
         ) : (
-          <Button
-            type="button"
-            disabled={generating || buildingGraph}
-            onClick={onGenerate}
-          >
-            {generating ? "生成中…（可能需要几分钟）" : "生成 wiki"}
+          <Button type="button" disabled={flowBusy} onClick={onGenerate}>
+            {flow.phase === "generating"
+              ? flowBusyLabel.generating
+              : "生成 wiki"}
           </Button>
         )}
       </Alert>
@@ -169,17 +156,7 @@ function WikiDetailPane({
       >
         ← 返回 wiki 列表
       </Button>
-      {loadingDetail && (
-        <Group
-          className="settings-loading"
-          role="status"
-          aria-live="polite"
-          gap="sm"
-        >
-          <Loader size="sm" />
-          正在加载条目…
-        </Group>
-      )}
+      {loadingDetail && <LoadingLine label="正在加载条目…" />}
       {detailError !== null && (
         <Alert
           className="status-card"
@@ -202,7 +179,7 @@ function WikiDetailPane({
           <header className="wiki-reader-head">
             <h3 id="wiki-entry-title">{selected.title}</h3>
             <p className="wiki-freshness" role="note">
-              生成于 {formatGeneratedAt(selected.generated_at)} ·
+              生成于 {formatDateTime(selected.generated_at)} ·
               图谱更新后可点击「重新生成 wiki」刷新总目
             </p>
           </header>
@@ -235,36 +212,38 @@ function WikiDetailPane({
 }
 
 export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
+  const readiness = useAskReadiness();
   const [listing, setListing] = useState<WikiEntries | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<WikiEntryDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
-  const [loadingDetail, setLoadingDetail] = useState(false);
-  const [generating, setGenerating] = useState(false);
-  const [buildingGraph, setBuildingGraph] = useState(false);
   // 图谱产物缺失被生成请求实测发现后置位，空态由「生成 wiki」切换为「构建图谱」两段式引导
   const [graphMissingKnown, setGraphMissingKnown] = useState(false);
-  const [flowNote, setFlowNote] = useState<string | null>(null);
-  const [generateError, setGenerateError] = useState<string | null>(null);
-  // 各异步操作独立序号：慢响应不得覆盖新操作，也避免 loading 旗标互相卡死。
-  const listingSeqRef = useRef(0);
-  const detailSeqRef = useRef(0);
-  const generateSeqRef = useRef(0);
-  const buildSeqRef = useRef(0);
+  // 流程（生成/构建）状态归一：phase 区分空闲与两个互斥的进行中操作（F11）
+  const [flow, setFlow] = useState<WikiFlow>({
+    phase: "idle",
+    note: null,
+    error: null,
+  });
+  const listingSeq = useSequencedAsync();
+  const generateSeq = useSequencedAsync();
+  const buildSeq = useSequencedAsync();
+  const entryResource = useDetailResource(getWikiEntry, connectionFallback);
+  const selected = entryResource.selected;
+  const detailError = entryResource.error;
+  const loadingDetail = entryResource.loading;
 
   const loadListing = useCallback(async () => {
-    const seq = ++listingSeqRef.current;
+    const seq = listingSeq.begin();
     try {
       const next = await getWikiEntries();
-      if (seq !== listingSeqRef.current) {
+      if (!listingSeq.isCurrent(seq)) {
         return;
       }
       setListing(next);
       setMissing(false);
       setLoadError(null);
     } catch (caught: unknown) {
-      if (seq !== listingSeqRef.current) {
+      if (!listingSeq.isCurrent(seq)) {
         return;
       }
       if (isApiError(caught) && caught.code === "wiki_missing") {
@@ -273,7 +252,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
         setLoadError(connectionFallback(caught));
       }
     }
-  }, []);
+  }, [listingSeq]);
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
@@ -283,41 +262,52 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   // wiki 生成（等价 `siku wiki`，全量幂等）；返回是否成功，供图谱构建后续跑判定。
   // 真实 LLM 摘要可达分钟级，请求期不设前端超时
   const runGenerate = useCallback(async (): Promise<boolean> => {
-    const seq = ++generateSeqRef.current;
-    setGenerating(true);
-    setGenerateError(null);
-    setFlowNote(null);
+    const seq = generateSeq.begin();
+    setFlow({ phase: "generating", note: null, error: null });
     try {
       const report = await generateWiki();
-      if (seq !== generateSeqRef.current) {
+      if (!generateSeq.isCurrent(seq)) {
         return false;
       }
       // 无论是否 empty_graph，成功响应都要清除过期的图谱缺失状态。
       setGraphMissingKnown(false);
       if (report.empty_graph) {
-        setFlowNote("图谱中没有可摘要的社区，未产出 wiki 条目。");
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          note: "图谱中没有可摘要的社区，未产出 wiki 条目。",
+        }));
         return false;
       }
-      setFlowNote(
-        `wiki 已生成：${report.entries} 个条目（LLM 调用 ${report.llm_calls} 次）。`,
-      );
+      setFlow((prev) => ({
+        ...prev,
+        phase: "idle",
+        note: `wiki 已生成：${report.entries} 个条目（LLM 调用 ${report.llm_calls} 次）。`,
+      }));
       return true;
     } catch (caught: unknown) {
-      if (seq !== generateSeqRef.current) {
+      if (!generateSeq.isCurrent(seq)) {
         return false;
       }
       if (isGraphMissingCode(caught)) {
         setGraphMissingKnown(true);
+        setFlow((prev) => ({ ...prev, phase: "idle" }));
       } else {
-        setGenerateError(connectionFallback(caught));
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          error: connectionFallback(caught),
+        }));
       }
       return false;
     } finally {
-      if (seq === generateSeqRef.current) {
-        setGenerating(false);
+      if (generateSeq.isCurrent(seq)) {
+        setFlow((prev) =>
+          prev.phase === "generating" ? { ...prev, phase: "idle" } : prev,
+        );
       }
     }
-  }, []);
+  }, [generateSeq]);
 
   // 生成成功后刷新清单并清空旧选中条目：重新生成可能改写内容，防新旧同屏误读
   const runGenerateAndRefresh = useCallback(async () => {
@@ -325,122 +315,76 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
     if (!ok) {
       return;
     }
-    setSelected(null);
+    entryResource.reset();
     await loadListing();
-  }, [runGenerate, loadListing]);
+  }, [runGenerate, loadListing, entryResource]);
 
   // 空态两段式后半段：图谱构建成功后自动续跑 wiki 生成（用户意图就是要 wiki）
   const runBuildGraphThenGenerate = useCallback(async () => {
-    const seq = ++buildSeqRef.current;
-    setBuildingGraph(true);
-    setGenerateError(null);
-    setFlowNote(null);
+    const seq = buildSeq.begin();
+    setFlow({ phase: "buildingGraph", note: null, error: null });
     try {
       const report = await buildGraph();
-      if (seq !== buildSeqRef.current) {
+      if (!buildSeq.isCurrent(seq)) {
         return;
       }
       if (report.empty_corpus) {
         // 空语料继续生成只会得到 empty_graph，应停在导入引导。
-        setFlowNote(
-          "语料为空：图谱为空、无可生成内容；请先在「资料库」导入笔记。",
-        );
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          note: "语料为空：图谱为空、无可生成内容；请先在「资料库」导入笔记。",
+        }));
         return;
       }
     } catch (caught: unknown) {
-      if (seq === buildSeqRef.current) {
-        setGenerateError(connectionFallback(caught));
+      if (buildSeq.isCurrent(seq)) {
+        setFlow((prev) => ({
+          ...prev,
+          phase: "idle",
+          error: connectionFallback(caught),
+        }));
       }
       return;
     } finally {
-      if (seq === buildSeqRef.current) {
-        setBuildingGraph(false);
+      if (buildSeq.isCurrent(seq)) {
+        setFlow((prev) =>
+          prev.phase === "buildingGraph" ? { ...prev, phase: "idle" } : prev,
+        );
       }
     }
     await runGenerateAndRefresh();
-  }, [runGenerateAndRefresh]);
+  }, [runGenerateAndRefresh, buildSeq]);
 
-  const openEntry = useCallback(async (communityId: number) => {
-    const seq = ++detailSeqRef.current;
-    setLoadingDetail(true);
-    setDetailError(null);
-    try {
-      const detail = await getWikiEntry(communityId);
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      setSelected(detail);
-    } catch (caught: unknown) {
-      if (seq !== detailSeqRef.current) {
-        return;
-      }
-      // 清掉旧内容：错误卡不得与上一条正文同屏造成误读
-      setSelected(null);
-      setDetailError(connectionFallback(caught));
-    } finally {
-      if (seq === detailSeqRef.current) {
-        setLoadingDetail(false);
-      }
-    }
-  }, []);
-
-  const returnToWikiList = () => {
-    detailSeqRef.current += 1;
-    setSelected(null);
-    setDetailError(null);
-    setLoadingDetail(false);
-  };
+  const returnToWikiList = entryResource.reset;
 
   if (missing) {
     return (
       <WikiMissingState
         graphMissingKnown={graphMissingKnown}
-        flowNote={flowNote}
-        generateError={generateError}
+        flow={flow}
         loadError={loadError}
-        generating={generating}
-        buildingGraph={buildingGraph}
         onRetry={() => void loadListing()}
         onBuildGraph={() => void runBuildGraphThenGenerate()}
         onGenerate={() => void runGenerateAndRefresh()}
         onGoToSettings={onGoToSettings}
+        readiness={readiness}
       />
     );
   }
 
   if (loadError !== null && listing === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="wiki 清单读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadListing()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void loadListing()}
+      />
     );
   }
 
   if (listing === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取 wiki 条目…
-      </Group>
-    );
+    return <LoadingLine label="正在读取 wiki 条目…" />;
   }
 
   const detailOpen = loadingDetail || selected !== null || detailError !== null;
@@ -470,22 +414,24 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
             variant="default"
             type="button"
             className="button-secondary"
-            disabled={generating || buildingGraph}
+            disabled={flow.phase !== "idle"}
             onClick={() => void runGenerateAndRefresh()}
           >
-            {generating ? "生成中…（可能需要几分钟）" : "重新生成 wiki"}
+            {flow.phase === "generating"
+              ? "生成中…（可能需要几分钟）"
+              : "重新生成 wiki"}
           </Button>
         </Group>
       </Group>
 
-      {flowNote !== null && (
+      {flow.note !== null && (
         <p className="hint" role="status">
-          {flowNote}
+          {flow.note}
         </p>
       )}
-      {generateError !== null && (
+      {flow.error !== null && (
         <Alert color="red" role="alert">
-          {generateError}
+          {flow.error}
         </Alert>
       )}
       {/* 已建态遇图谱产物缺失：此处必须显式反馈，否则就是静默失败 */}
@@ -496,22 +442,11 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       )}
       {/* 生成成功但清单刷新失败必须显式告警，防清单静默陈旧 */}
       {loadError !== null && (
-        <Alert
-          className="status-card"
-          color="red"
-          role="alert"
+        <RetryCard
           title="wiki 清单刷新失败"
-        >
-          <p>{loadError}</p>
-          <Button
-            variant="default"
-            type="button"
-            className="button-secondary"
-            onClick={() => void loadListing()}
-          >
-            重试读取
-          </Button>
-        </Alert>
+          message={loadError}
+          onRetry={() => void loadListing()}
+        />
       )}
 
       {listing.entries.length === 0 ? (
@@ -548,11 +483,11 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
                   }
                   variant="subtle"
                   title={entry.title}
-                  onClick={() => void openEntry(entry.community_id)}
+                  onClick={() => void entryResource.open(entry.community_id)}
                 >
                   <span className="wiki-item-title">{entry.title}</span>
                   <span className="wiki-item-time">
-                    生成于 {formatGeneratedAt(entry.generated_at)}
+                    生成于 {formatDateTime(entry.generated_at)}
                   </span>
                 </Button>
               </li>

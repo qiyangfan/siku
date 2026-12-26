@@ -6,7 +6,13 @@ import pytest
 
 from siku.retrieve.errors import NoteParseError
 from siku.retrieve.models import derive_chunk_id
-from siku.retrieve.notes_reader import read_frontmatter, read_note, scan_note_frontmatters
+from siku.retrieve.notes_reader import (
+    read_frontmatter,
+    read_note,
+    scan_note_frontmatters,
+    section_anchors,
+    strip_frontmatter,
+)
 
 VAULT = "vault"
 
@@ -229,3 +235,38 @@ class TestIndexText:
         _, chunks = read_note(note, tmp_path / VAULT)
         assert chunks[0].citation.anchor == "content"
         assert chunks[0].index_text == "裸标题\nplain.md\n这是正文段落。"
+
+
+class TestProjectionFormatHelpers:
+    """strip_frontmatter / section_anchors：reading.py 同源的投影格式公开解析。"""
+
+    def test_strip_frontmatter_removes_block_and_leading_blank(self, tmp_path: Path) -> None:
+        note = tmp_path / VAULT / "notes" / "report--aaaaaaaaaaaa.md"
+        write_note(note, title="季度报告", body="## page:1\n\n第一页内容\n")
+        text = note.read_text(encoding="utf-8")
+        body = strip_frontmatter(text)
+        assert body.startswith("# 季度报告\n")
+        assert "title:" not in body.splitlines()[0]
+
+    def test_strip_frontmatter_without_block_returns_text_verbatim(self) -> None:
+        text = "# 无 frontmatter\n\n正文\n"
+        assert strip_frontmatter(text) == text
+
+    def test_strip_frontmatter_crlf(self) -> None:
+        text = '---\r\nkey: "v"\r\n---\r\n\r\n# T\r\n\r\n正文\r\n'
+        assert strip_frontmatter(text).startswith("# T\r\n")
+
+    def test_section_anchors_in_order(self) -> None:
+        body = "# 标题\n\n## 甲\n\n内容\n\n## 乙\n"
+        assert section_anchors(body) == ["甲", "乙"]
+
+    def test_section_anchors_ignores_inline_and_h3(self) -> None:
+        body = "前缀 ## 不算\n\n### 三级也不算\n\n## 真·锚点\n"
+        assert section_anchors(body) == ["真·锚点"]
+
+    def test_strip_then_anchors_matches_read_path(self, tmp_path: Path) -> None:
+        note = tmp_path / VAULT / "notes" / "report--aaaaaaaaaaaa.md"
+        write_note(note, title="季度报告", body="## page:1\n\n第一页内容\n\n## page:2\n\n第二页\n")
+        text = note.read_text(encoding="utf-8")
+        body = strip_frontmatter(text)
+        assert section_anchors(body) == ["page:1", "page:2"]

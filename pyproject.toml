@@ -25,7 +25,7 @@ dependencies = [
     "lancedb>=0.20",
     # 默认格式摄取运行时（ADR-0013）：轻量解析库进核心，不含 torch 系依赖。
     # PDF 用 pypdf 公开文本提取；PPTX/XLSX 用 python-pptx/openpyxl
-    "pypdf>=5.1",
+    "pypdf>=7.2",  # >=7.2 修复 CMap 过度内存漏洞 CVE-2026-150312
     "python-pptx>=1.0",
     "openpyxl>=3.1",
     # 同库写入跨进程互斥；锁文件位于 vault/.siku/，不进入语料清单。
@@ -215,6 +215,10 @@ source_modules = [
     "siku.model_supply",
 ]
 forbidden_modules = ["siku.api", "siku.cli", "siku.mcp", "siku.sidecar", "siku.sync"]
+# vault 子目录名常量以 sync.vault_layout 为唯一来源（G11），graph 只读该常量模块。
+ignore_imports = [
+    "siku.graph.service -> siku.sync.vault_layout",
+]
 
 [[tool.importlinter.contracts]]
 name = "检索内核不依赖摄取与同步"

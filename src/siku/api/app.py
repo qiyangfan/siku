@@ -21,10 +21,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from siku import __version__
 from siku.api.http_help import (
-    _LIBRARY_BUSY_RESPONSE,
-    _WRITE_LOCK_TIMEOUT_SECS,
-    _close_if_supported,
-    _error_response,
+    LIBRARY_BUSY_RESPONSE,
+    WRITE_LOCK_TIMEOUT_SECS,
+    error_response,
+    log_and_map,
 )
 from siku.api.library import IndexRunner, LibraryJobManager, SyncScheduler
 from siku.api.library_view import AttachmentDigestCache
@@ -34,6 +34,7 @@ from siku.api.models import (
     AskRequest,
     AskResponse,
     AskRetrievalResponse,
+    ErrorResponse,
     HealthResponse,
     IngestRequest,
     IngestResponse,
@@ -62,7 +63,7 @@ from siku.api.settings import (
     probe_channel,
     resolve_probe_target,
 )
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.graph.extractor import LlmGraphExtractor
 from siku.graph.models import GraphExtractor
 from siku.graph.providers import (
@@ -79,13 +80,12 @@ from siku.ingest import IngestReport, ingest_path
 from siku.model_supply import (
     ChannelValues,
     ModelSupplyConfig,
+    build_answer_provider,
     build_embedding_provider,
-    build_reranker_provider,
+    build_search_service,
     llm_env_fallback_channel,
     load_config,
     resolve_embedding_channel,
-    resolve_llm_channel,
-    resolve_rerank_channel,
     save_config,
 )
 from siku.qa.providers import AnswerProvider
@@ -128,15 +128,13 @@ def _supply_search_service(
     rerank_supply: ChannelValues | None,
     embedding_dimensions: int | None = None,
 ) -> SearchService:
-    """装配检索服务；embedding 缺失时报配置错误，rerank 不可用时按 reranker=none 处理。"""
-    embedding_channel = resolve_embedding_channel(embedding_supply)
-    embedding = build_embedding_provider(embedding_channel, dimensions=embedding_dimensions)
-    reranker = None
-    try:
-        reranker = build_reranker_provider(resolve_rerank_channel(rerank_supply))
-    except ModelNotAvailableError:
-        reranker = None
-    return SearchService(data_dir, embedding, reranker)
+    """装配检索服务；委托 model_supply 的单一路径（MCP/CLI 同口径）。"""
+    return build_search_service(
+        embedding_supply,
+        rerank_supply,
+        data_dir,
+        dimensions=embedding_dimensions,
+    )
 
 
 class _SearchSupplyCache:
@@ -178,14 +176,7 @@ def _llm_provider_factory(
     """每次请求重新解析 LLM 通道并新建 provider，用后由调用方关闭。"""
 
     def factory() -> HttpxLlmProvider:
-        channel = resolve_llm_channel(llm_supply)
-        return HttpxLlmProvider(
-            base_url=channel.base_url,
-            model_id=channel.model,
-            api_key=channel.api_key.get_secret_value() if channel.api_key else None,
-            api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
-            protocol=channel.protocol,
-        )
+        return build_answer_provider(llm_supply)
 
     return factory
 
@@ -274,7 +265,7 @@ def create_app(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_handler,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
 
     def _scan_job_body(full: bool, plans: list[SourcePlan] | None, observer: ScanObserver) -> None:
@@ -294,6 +285,7 @@ def create_app(
         api_key_env=api_key_env,
         scan_runner=_scan_job_body,
         purge_runner=sync_service.run_purge,
+        purge_only_user_removals=sync_service.purge_only_user_removals,
         remove_runner=sync_service.run_removal,
         graph_refresh_runner=graph_refresh_runner
         or _supply_graph_refresh_runner(vault, data_dir, llm_supply, sync_registry),
@@ -331,8 +323,9 @@ def create_app(
     application.state.search_supply_cache = search_cache
     application.state.ingest_handler = ingest_handler
     # 附件哈希缓存随应用生命周期存在。
-    application.state.digest_cache = AttachmentDigestCache()
-    # state 仅用于内省与测试；端点经闭包引用同一实例以保留类型。
+    digest_cache = AttachmentDigestCache()
+    application.state.digest_cache = digest_cache
+    # state 仅用于内省与测试：所有端点经注册期闭包引用同一批实例，请求期不读 state。
     application.state.library_jobs = library_jobs
     application.state.sync_registry = sync_registry
     application.state.sync_service = sync_service
@@ -355,20 +348,54 @@ def create_app(
 
     # 资料库、图谱与 wiki 路由按资源拆到独立模块注册；注册顺序沿用拆分前的路径顺序，
     # 以免契约快照与文档顺序漂移（/api/ingest 在资料库路由之前）。
-    _register_ingest_route(application, sync_registry=sync_registry)
+    _register_ingest_route(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        ingest_handler=ingest_handler,
+        api_key_env=api_key_env,
+        sync_registry=sync_registry,
+    )
     register_library_routes(
         application,
         vault=vault,
         data_dir=data_dir,
         sync_registry=sync_registry,
         library_jobs=library_jobs,
-        digest_cache=application.state.digest_cache,
+        digest_cache=digest_cache,
+        api_key_env=api_key_env,
     )
 
-    _register_core_routes(application)
-    register_graph_wiki_routes(application, sync_registry=sync_registry)
+    _register_core_routes(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        search_service_factory=resolved_search_factory,
+        answer_provider_factory=answer_provider_factory or llm_providers,
+        api_key_env=api_key_env,
+    )
+    register_graph_wiki_routes(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        graph_extractor_factory=graph_extractor_factory
+        or (lambda: LlmGraphExtractor(provider=llm_providers())),
+        graph_builder=graph_builder,
+        wiki_generator=wiki_generator,
+        summarizer_factory=summarizer_factory
+        or (lambda: CommunitySummarizer(provider=llm_providers())),
+        api_key_env=api_key_env,
+        sync_registry=sync_registry,
+    )
 
-    _register_settings_routes(application, cli_supply_layer=cli_supply_layer, llm_supply=llm_supply)
+    _register_settings_routes(
+        application,
+        cli_supply_layer=cli_supply_layer,
+        llm_supply=llm_supply,
+        data_dir=data_dir,
+        search_supply_cache=search_cache,
+        api_key_env=api_key_env,
+    )
     if ui_dir is not None:
         application.mount("/", StaticFiles(directory=ui_dir, html=True), name="ui")
 
@@ -379,26 +406,36 @@ def create_app(
 def _register_error_handlers(application: FastAPI) -> None:
     @application.exception_handler(RequestValidationError)
     async def handle_validation_error(
-        request: Request, _exc: RequestValidationError
+        request: Request, exc: RequestValidationError
     ) -> JSONResponse:
-        if request.url.path == "/api/ask":
-            request_id = str(uuid4())
-            logger.info("API ask rejected request: request_id=%s", request_id)
-        return _error_response(422, "invalid_request", "请求参数无效，请检查后重试。")
+        request_id = str(uuid4())
+        # 每个校验失败都分配 request_id：进日志，也随错误体返回便于对账。
+        logger.info(
+            "API validation rejected request: request_id=%s path=%s error_count=%d",
+            request_id,
+            request.url.path,
+            len(exc.errors()),
+        )
+        # 与 error_response 同一错误体，附加 request_id 便于日志对账（向后兼容）。
+        payload = ErrorResponse(code="invalid_request", message="请求参数无效，请检查后重试。")
+        return JSONResponse(
+            status_code=422,
+            content={**payload.model_dump(), "request_id": request_id},
+        )
 
     @application.exception_handler(StarletteHTTPException)
     async def handle_http_error(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
         if exc.status_code == 404:
-            return _error_response(404, "not_found", "请求路径不存在。")
+            return error_response(404, "not_found", "请求路径不存在。")
         if exc.status_code == 405:
-            return _error_response(405, "method_not_allowed", "请求方法不被支持。")
-        return _error_response(exc.status_code, "http_error", "HTTP 请求失败。")
+            return error_response(405, "method_not_allowed", "请求方法不被支持。")
+        return error_response(exc.status_code, "http_error", "HTTP 请求失败。")
 
     @application.exception_handler(Exception)
     async def handle_unexpected_error(_request: Request, exc: Exception) -> JSONResponse:
         # 框架回调不是 except 块，显式传异常对象才能保留堆栈
         logger.error("unhandled API error: error_class=%s", type(exc).__name__, exc_info=exc)
-        return _error_response(500, "internal_error", "服务内部错误，请重试；技术详情见日志。")
+        return error_response(500, "internal_error", "服务内部错误，请重试；技术详情见日志。")
 
 
 def _search_result_response(result: SearchResult) -> SearchResultResponse:
@@ -417,12 +454,26 @@ def _search_result_response(result: SearchResult) -> SearchResultResponse:
     )
 
 
-def _register_core_routes(application: FastAPI) -> None:
-    _register_notes_routes(application)
-    _register_retrieval_routes(application)
+def _register_core_routes(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    search_service_factory: SearchServiceFactory,
+    answer_provider_factory: AnswerProviderFactory,
+    api_key_env: str,
+) -> None:
+    _register_notes_routes(application, vault=vault, api_key_env=api_key_env)
+    _register_retrieval_routes(
+        application,
+        data_dir=data_dir,
+        search_service_factory=search_service_factory,
+        answer_provider_factory=answer_provider_factory,
+        api_key_env=api_key_env,
+    )
 
 
-def _register_notes_routes(application: FastAPI) -> None:
+def _register_notes_routes(application: FastAPI, *, vault: Path, api_key_env: str) -> None:
     @application.get("/api/notes", response_model=NotesPageResponse)
     def notes_list_view(
         page: Annotated[int, Query(ge=1)] = 1,
@@ -430,13 +481,15 @@ def _register_notes_routes(application: FastAPI) -> None:
     ) -> NotesPageResponse | JSONResponse:
         """分页读取笔记投影，按 note_path 字典序排序。"""
         try:
-            notes, total = list_notes(application.state.vault, page, page_size)
+            notes, total = list_notes(vault, page, page_size)
         except Exception as exc:
-            logger.debug(
-                "API notes listing failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API notes listing",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return NotesPageResponse(
             notes=[NoteSummaryResponse(**asdict(note)) for note in notes],
             total=total,
@@ -448,39 +501,40 @@ def _register_notes_routes(application: FastAPI) -> None:
     def note_detail_view(source_id: str) -> NoteDetailResponse | JSONResponse:
         """读取单篇投影的 Markdown 全文（不含 frontmatter）与区块锚点。"""
         try:
-            detail = read_note_detail(application.state.vault, source_id)
+            detail = read_note_detail(vault, source_id)
         except Exception as exc:
-            logger.debug(
-                "API note detail failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API note detail",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return NoteDetailResponse(**asdict(detail))
 
 
-def _register_ingest_route(application: FastAPI, *, sync_registry: SyncRegistry) -> None:
+def _register_ingest_route(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    ingest_handler: IngestHandler,
+    api_key_env: str,
+    sync_registry: SyncRegistry,
+) -> None:
     @application.post("/api/ingest", response_model=IngestResponse)
     def ingest(request: IngestRequest) -> IngestResponse | JSONResponse:
-        target_vault = request.vault or application.state.vault
+        target_vault = request.vault or vault
         try:
             # 摄取与资料库任务共享跨进程写锁；仅应用自身 vault 需要检查清理态。
-            with library_write_lock(target_vault, timeout=_WRITE_LOCK_TIMEOUT_SECS):
-                if target_vault == application.state.vault:
-                    ensure_library_writable(application.state.data_dir, sync_registry)
-                report = application.state.ingest_handler(request.source, target_vault)
+            with library_write_lock(target_vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+                if target_vault == vault:
+                    ensure_library_writable(data_dir, sync_registry)
+                report = ingest_handler(request.source, target_vault)
         except LibraryWriteBusyError:
-            return _error_response(*_LIBRARY_BUSY_RESPONSE)
+            return error_response(*LIBRARY_BUSY_RESPONSE)
         except Exception as exc:
-            logger.debug(
-                "API ingest failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
-            )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
+            return log_and_map(logger, "API ingest", exc, api_key_env=api_key_env)
         return IngestResponse(
             created=report.created,
             updated=report.updated,
@@ -489,26 +543,24 @@ def _register_ingest_route(application: FastAPI, *, sync_registry: SyncRegistry)
         )
 
 
-def _register_retrieval_routes(application: FastAPI) -> None:
+def _register_retrieval_routes(
+    application: FastAPI,
+    *,
+    data_dir: Path,
+    search_service_factory: SearchServiceFactory,
+    answer_provider_factory: AnswerProviderFactory,
+    api_key_env: str,
+) -> None:
     @application.post("/api/search", response_model=SearchResponse)
     def search(request: SearchRequest) -> SearchResponse | JSONResponse:
         options = SearchOptions(top_k=request.top_k, candidate_k=request.candidate_k)
         try:
             if not request.query.strip():
                 raise InvalidQueryError("Query must not be empty")
-            service = application.state.search_service_factory(application.state.data_dir)
+            service = search_service_factory(data_dir)
             results = service.search(request.query, options)
         except Exception as exc:
-            logger.debug(
-                "API search failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
-                exc,
-                exc_info=True,
-            )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
+            return log_and_map(logger, "API search", exc, api_key_env=api_key_env)
         return SearchResponse(
             query=request.query,
             top_k=request.top_k,
@@ -522,28 +574,25 @@ def _register_retrieval_routes(application: FastAPI) -> None:
         provider: AnswerProvider | None = None
         logger.info("API ask started: request_id=%s", request_id)
         try:
-            configured_provider = application.state.answer_provider_factory()
+            configured_provider = answer_provider_factory()
             provider = configured_provider
-            service = AnswerService(
-                application.state.search_service_factory(application.state.data_dir),
-                configured_provider,
-            )
+            service = AnswerService(search_service_factory(data_dir), configured_provider)
             result = service.ask(
                 request.question,
                 top_k=request.top_k,
                 candidate_k=request.candidate_k,
             )
         except Exception as exc:
-            logger.debug(
-                "API ask failed: request_id=%s error_class=%s",
-                request_id,
-                type(exc).__name__,
+            return log_and_map(
+                logger,
+                f"API ask request_id={request_id}",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_ask_error(e, api_key_env=api_key_env),
             )
-            mapping = map_ask_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         finally:
             if provider is not None:
-                _close_if_supported(provider)
+                provider.close()
         logger.info(
             "API ask completed: request_id=%s result_count=%d insufficient_evidence=%s",
             request_id,
@@ -566,10 +615,25 @@ def _register_settings_routes(
     *,
     cli_supply_layer: ModelSupplyConfig,
     llm_supply: ChannelValues | None,
+    data_dir: Path,
+    search_supply_cache: _SearchSupplyCache | None,
+    api_key_env: str,
 ) -> None:
-    _register_settings_read(application, cli_supply_layer=cli_supply_layer, llm_supply=llm_supply)
-    _register_settings_write(application, cli_supply_layer=cli_supply_layer, llm_supply=llm_supply)
-    _register_settings_test(application)
+    _register_settings_read(
+        application,
+        cli_supply_layer=cli_supply_layer,
+        llm_supply=llm_supply,
+        api_key_env=api_key_env,
+    )
+    _register_settings_write(
+        application,
+        cli_supply_layer=cli_supply_layer,
+        llm_supply=llm_supply,
+        data_dir=data_dir,
+        search_supply_cache=search_supply_cache,
+        api_key_env=api_key_env,
+    )
+    _register_settings_test(application, api_key_env=api_key_env)
 
 
 def _register_settings_read(
@@ -577,6 +641,7 @@ def _register_settings_read(
     *,
     cli_supply_layer: ModelSupplyConfig,
     llm_supply: ChannelValues | None,
+    api_key_env: str,
 ) -> None:
     @application.get("/api/settings", response_model=SettingsResponse)
     def read_settings() -> SettingsResponse | JSONResponse:
@@ -593,18 +658,9 @@ def _register_settings_read(
                 llm_fallback=llm_env_fallback_channel(llm_supply, config=config),
                 cli=cli_supply_layer,
             )
-        except ModelNotAvailableError as exc:
-            logger.debug("API settings read failed: error_class=%s", type(exc).__name__)
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         except Exception as exc:
-            logger.debug("API settings read failed: error_class=%s", type(exc).__name__)
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
+            # ModelNotAvailableError 与其余异常出口逐字相同，合并为一个分支。
+            return log_and_map(logger, "API settings read", exc, api_key_env=api_key_env)
         return view
 
 
@@ -613,6 +669,9 @@ def _register_settings_write(
     *,
     cli_supply_layer: ModelSupplyConfig,
     llm_supply: ChannelValues | None,
+    data_dir: Path,
+    search_supply_cache: _SearchSupplyCache | None,
+    api_key_env: str,
 ) -> None:
     @application.put("/api/settings", response_model=SettingsWriteResponse)
     def write_settings(update: SettingsUpdateRequest) -> SettingsWriteResponse | JSONResponse:
@@ -637,18 +696,13 @@ def _register_settings_write(
             merged = apply_update(current, update)
             save_config(merged)
         except SettingsValidationError as exc:
-            return _error_response(422, "invalid_settings", str(exc))
+            return error_response(422, "invalid_settings", str(exc))
         except Exception as exc:
-            logger.debug("API settings write failed: error_class=%s", type(exc).__name__)
             # 文件层错误、协议越界与文件不可读分别映射为各自的领域错误。
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
-        cache = application.state.search_supply_cache
-        if cache is not None:
-            cache.invalidate()
-        warnings = embedding_rebuild_warnings(merged, application.state.data_dir)
+            return log_and_map(logger, "API settings write", exc, api_key_env=api_key_env)
+        if search_supply_cache is not None:
+            search_supply_cache.invalidate()
+        warnings = embedding_rebuild_warnings(merged, data_dir)
         try:
             payload = masked_view(
                 merged,
@@ -659,11 +713,9 @@ def _register_settings_write(
             )
         except ModelNotAvailableError as exc:
             # 保存已成功；视图失败时仍返回成功事实、重建告警和设置读取面的错误映射。
+            mapping = map_domain_error(exc, api_key_env=api_key_env, surface="http")
             logger.debug(
                 "API settings write succeeded, view degraded: error_class=%s", type(exc).__name__
-            )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
             )
             status_code, code, text = mapping.status_code, mapping.code, mapping.message
             facts = ["本次提交的配置已写入本机配置文件（免重启生效）"]
@@ -672,7 +724,7 @@ def _register_settings_write(
             facts.append(text)
             if warnings:
                 facts.extend(warnings)
-            return _error_response(status_code, code, "；".join(facts))
+            return error_response(status_code, code, "；".join(facts))
         return SettingsWriteResponse(
             **payload.model_dump(),
             warnings=warnings,
@@ -680,7 +732,7 @@ def _register_settings_write(
         )
 
 
-def _register_settings_test(application: FastAPI) -> None:
+def _register_settings_test(application: FastAPI, *, api_key_env: str) -> None:
     @application.post("/api/settings/test", response_model=SettingsTestResponse)
     def test_settings(request: SettingsTestRequest) -> SettingsTestResponse | JSONResponse:
         """对单通道发起最小连通性探测：不持久化，不回显上游错误体。"""
@@ -688,21 +740,25 @@ def _register_settings_test(application: FastAPI) -> None:
         # 解析失败时 protocol 保持 None，异常映射按无协议处理。
         protocol: str | None = None
         try:
-            channel, base_url, model, api_key, api_key_env, protocol = resolve_probe_target(request)
+            target = resolve_probe_target(request)
             probe_channel(
-                channel=channel,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
-                api_key_env=api_key_env,
-                protocol=protocol,
+                channel=target.channel,
+                base_url=target.base_url,
+                model=target.model,
+                api_key=target.api_key,
+                api_key_env=target.api_key_env,
+                protocol=target.protocol,
             )
         except SettingsValidationError as exc:
-            return _error_response(422, "invalid_settings", str(exc))
+            return error_response(422, "invalid_settings", str(exc))
         except Exception as exc:
-            logger.debug("API settings test failed: error_class=%s", type(exc).__name__)
-            mapping = map_probe_error(exc, request.channel, protocol)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
+            return log_and_map(
+                logger,
+                "API settings test",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_probe_error(e, request.channel, protocol),
+            )
         latency_ms = int((time.perf_counter() - started) * 1000)
         return SettingsTestResponse(ok=True, channel=request.channel, latency_ms=latency_ms)
 

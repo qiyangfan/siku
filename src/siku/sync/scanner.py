@@ -9,11 +9,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from siku.hashing import sha256_of
+from siku.sync.registry import ENTRY_UNLINKED
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -46,6 +48,16 @@ class PlannedRename:
     new_path: Path
 
 
+@dataclass(frozen=True)
+class PlannedStatRefresh:
+    """一个仅 stat 变化的上游文件：仅刷新登记的 stat 缓存，免得下轮重复哈希。"""
+
+    upstream_path: str
+    size: int
+    mtime_ns: int
+    digest: str
+
+
 @dataclass
 class _PlanActions:
     """一轮扫描计划中的待执行动作集合。"""
@@ -57,7 +69,7 @@ class _PlanActions:
     # 缺失：linked 登记的文件消失且非改名 → 标记 missing
     vanished: list[str] = field(default_factory=list)
     # stat 变化但哈希未变：仅刷新登记的 stat 缓存，免得下轮重复哈希
-    stat_refresh: list[tuple[str, int, int, str]] = field(default_factory=list)
+    stat_refresh: list[PlannedStatRefresh] = field(default_factory=list)
     ignored: list[str] = field(default_factory=list)
 
 
@@ -73,15 +85,13 @@ class SourcePlan:
     @property
     def has_work(self) -> bool:
         actions = self.actions
-        return bool(actions.ingests or actions.renames or actions.relinks or actions.vanished)
-
-
-def sha256_of(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+        return bool(
+            actions.ingests
+            or actions.renames
+            or actions.relinks
+            or actions.vanished
+            or actions.stat_refresh
+        )
 
 
 def iter_regular_files(root: Path) -> tuple[list[Path], str | None]:
@@ -195,14 +205,18 @@ def _classify_file(
         # 哈希读盘竞态（文件在 stat 与读取之间消失）：本轮跳过不标记，
         # 该文件下轮不再出现在枚举中，按消失语义收敛
         return
-    if entry is not None and entry.state == "unlinked" and outcome != "changed":
+    if entry is not None and entry.state == ENTRY_UNLINKED and outcome != "changed":
         # 消失过的文件原样恢复（哈希未变）：解除缺失标记
         plan.actions.relinks.append(path_str)
         return
     if outcome == "unchanged":
         return
     if outcome == "refresh":
-        plan.actions.stat_refresh.append((path_str, stat.st_size, stat.st_mtime_ns, digest))
+        plan.actions.stat_refresh.append(
+            PlannedStatRefresh(
+                upstream_path=path_str, size=stat.st_size, mtime_ns=stat.st_mtime_ns, digest=digest
+            )
+        )
         return
     fresh[path_str] = (digest, stat.st_size, stat.st_mtime_ns)
 
@@ -220,7 +234,7 @@ def _match_renames_and_vanished(
     new_only = {path_str: stats for path_str, stats in fresh.items() if path_str not in entries}
     renamed: set[str] = set()
     for path_str, entry in entries.items():
-        if path_str in seen_paths or entry.state == "unlinked":
+        if path_str in seen_paths or entry.state == ENTRY_UNLINKED:
             continue
         match = _take_rename_match(new_only, entry.content_hash)
         if match is not None:

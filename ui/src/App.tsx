@@ -31,17 +31,14 @@ import {
 } from "@mantine/core";
 import {
   askQuestion,
+  checkHealth,
+  getSettings,
+  isApiError,
+  normalizeReadiness,
   type ApiError,
   type AskReadiness,
   type AskResponse,
-  checkHealth,
-  getNote,
-  getNotes,
-  getSettings,
-  getWikiEntries,
-  getWikiEntry,
-  type NotesPage,
-  type WikiEntries,
+  connectionFallback,
 } from "./api";
 import { BrowseView } from "./BrowseView";
 import { GraphView } from "./GraphView";
@@ -49,15 +46,16 @@ import { LibraryView } from "./LibraryView";
 import { SettingsView } from "./SettingsView";
 import { ThemeToggle } from "./ThemeToggle";
 import { WikiView } from "./WikiView";
+import { describeMissing } from "./readiness-text";
 import {
-  buildQuestionSuggestions,
+  loadQuestionSuggestions,
   type QuestionSuggestion,
+  type SuggestionState,
 } from "./question-suggestions";
 import "./styles.css";
 
 type HealthState = "loading" | "ready" | "offline";
 type AskState = "idle" | "loading" | "success" | "error";
-type SuggestionState = "idle" | "loading" | "ready" | "empty" | "unavailable";
 type ViewName = "ask" | "browse" | "graph" | "wiki" | "library" | "settings";
 
 const NAV_ITEMS: Array<{ name: ViewName; label: string; icon?: ReactNode }> = [
@@ -94,135 +92,6 @@ const MOBILE_MORE_NAV: Array<{ name: ViewName; label: string }> = [
   { name: "settings", label: "设置" },
 ];
 
-// missing token 的中文说明；内核只出机器 token。
-const MISSING_LABELS: Record<string, string> = {
-  "llm.api_key": "LLM 通道的 API key",
-  "embedding.base_url": "embedding 通道的 base_url",
-  "embedding.model": "embedding 通道的 model",
-};
-
-function describeMissing(missing: string[]): string {
-  const parts = missing.map((token) => MISSING_LABELS[token] ?? token);
-  return `还差：${parts.join("、")}。`;
-}
-
-// 就绪字段缺失或形状非法时按「不可得」处理：不置灰，避免展示空指引。
-function normalizeReadiness(value: unknown): AskReadiness | null {
-  if (typeof value !== "object" || value === null) {
-    return null;
-  }
-  const candidate = value as Partial<AskReadiness>;
-  if (
-    typeof candidate.ready !== "boolean" ||
-    !Array.isArray(candidate.missing)
-  ) {
-    return null;
-  }
-  if (!candidate.ready && candidate.missing.length === 0) {
-    return null;
-  }
-  return { ready: candidate.ready, missing: candidate.missing };
-}
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-// 一次推荐加载的结果：建议列表 + 列表需呈现的状态；null 表示已被更新的加载作废。
-type SuggestionLoad = {
-  suggestions: QuestionSuggestion[];
-  state: SuggestionState;
-};
-
-// 笔记/条目列表请求全部失败按空列表处理，推荐逻辑据此降级。
-function notesOf(result: PromiseSettledResult<NotesPage>) {
-  const page = result.status === "fulfilled" ? result.value : null;
-  return Array.isArray(page?.notes) ? page.notes : [];
-}
-
-function wikiEntriesOf(result: PromiseSettledResult<WikiEntries>) {
-  return result.status === "fulfilled" && Array.isArray(result.value?.entries)
-    ? result.value.entries
-    : [];
-}
-
-// 建议为空时区分「资料库确实空」与「内容不足/读取失败」两种提示。
-function suggestionStateOf(
-  notesResult: PromiseSettledResult<NotesPage>,
-  wikiResult: PromiseSettledResult<WikiEntries>,
-  suggestions: QuestionSuggestion[],
-): SuggestionState {
-  if (suggestions.length > 0) {
-    return "ready";
-  }
-  const notesPage =
-    notesResult.status === "fulfilled" ? notesResult.value : null;
-  const wikiNotGenerated =
-    wikiResult.status === "rejected" &&
-    isApiError(wikiResult.reason) &&
-    wikiResult.reason.code === "wiki_missing";
-  const wikiIsEmpty =
-    (wikiResult.status === "fulfilled" &&
-      wikiEntriesOf(wikiResult).length === 0) ||
-    wikiNotGenerated;
-  if (
-    notesResult.status === "fulfilled" &&
-    wikiIsEmpty &&
-    notesPage?.total === 0
-  ) {
-    return "empty";
-  }
-  return "unavailable";
-}
-
-async function loadQuestionSuggestions(
-  isCurrent: () => boolean,
-): Promise<SuggestionLoad | null> {
-  const [notesResult, wikiResult] = await Promise.allSettled([
-    getNotes(1, 5),
-    getWikiEntries(),
-  ]);
-  if (!isCurrent()) {
-    return null;
-  }
-  const firstWikiEntry = wikiEntriesOf(wikiResult)[0];
-  const [noteDetails, wikiDetails] = await Promise.all([
-    Promise.allSettled(
-      notesOf(notesResult)
-        .slice(0, 2)
-        .map((note) => getNote(note.source_id)),
-    ),
-    firstWikiEntry
-      ? Promise.allSettled([getWikiEntry(firstWikiEntry.community_id)])
-      : [],
-  ]);
-  if (!isCurrent()) {
-    return null;
-  }
-
-  const resolvedNotes = noteDetails.flatMap((result) =>
-    result.status === "fulfilled" ? [result.value] : [],
-  );
-  const wikiEntry =
-    wikiDetails[0]?.status === "fulfilled" ? wikiDetails[0].value : undefined;
-  const suggestions = buildQuestionSuggestions(
-    notesOf(notesResult),
-    resolvedNotes,
-    wikiEntry,
-  );
-  return {
-    suggestions,
-    state: suggestionStateOf(notesResult, wikiResult, suggestions),
-  };
-}
-
 function App() {
   const [view, setView] = useState<ViewName>("ask");
   const isMobileViewport = useMediaQuery("(max-width: 40rem)", false, {
@@ -251,29 +120,42 @@ function App() {
     setKnowledgeEpoch((epoch) => epoch + 1);
   }, []);
 
-  const refreshHealth = useCallback(async () => {
-    setHealth("loading");
-    try {
-      await checkHealth();
-      setHealth("ready");
-    } catch {
-      setHealth("offline");
-    }
-  }, []);
+  // 唯一写点：refreshHealth 负责健康状态的全部落盘。
+  // - 无参/显式 false：主动刷新，先置 loading（挂载与手动重试）
+  // - silent=true：轮询与提交后的状态同步，不触发 loading 抖动
+  // - mark="ready"/"offline"：提交路径的即时权威结论（ask 成功=可达、
+  //   连接错误=不可达），不再反查 /api/health，防止瞬时翻回旧结论
+  const refreshHealth = useCallback(
+    async (options?: { silent?: boolean; mark?: "ready" | "offline" }) => {
+      const { silent = false, mark } = options ?? {};
+      if (mark !== undefined) {
+        setHealth(mark);
+        return;
+      }
+      if (!silent) {
+        setHealth("loading");
+      }
+      try {
+        await checkHealth();
+        setHealth("ready");
+      } catch {
+        setHealth("offline");
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
-    void Promise.resolve().then(refreshHealth);
+    void Promise.resolve().then(() => refreshHealth());
   }, [refreshHealth]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void checkHealth()
-        .then(() => setHealth("ready"))
-        .catch(() => setHealth("offline"));
+      void refreshHealth({ silent: true });
     }, 10_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [refreshHealth]);
 
   // 问答视图可见时拉取就绪状态；失败置 null，不阻塞提交。
   const refreshReadiness = useCallback(async () => {
@@ -389,21 +271,20 @@ function App() {
       }
       setAnswer(response);
       setAskState("success");
-      setHealth("ready");
+      void refreshHealth({ mark: "ready" });
     } catch (caught: unknown) {
       if (seq !== askSeqRef.current) {
         return;
       }
       if (!isApiError(caught) || caught.code === "connection_error") {
-        setHealth("offline");
+        void refreshHealth({ mark: "offline" });
       }
       setError(
         isApiError(caught)
           ? caught
           : {
               code: "connection_error",
-              message:
-                "无法连接本地服务，请确认 siku serve --with-ui 正在运行。",
+              message: connectionFallback(caught),
             },
       );
       setAskState("error");

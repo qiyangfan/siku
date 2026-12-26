@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -16,7 +17,12 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 from siku import model_supply
-from siku.api.messages import ErrorMapping, map_domain_error, protocol_error_mapping
+from siku.api.messages import (
+    CHANNEL_LABELS,
+    ErrorMapping,
+    map_domain_error,
+    protocol_error_mapping,
+)
 from siku.api.models import (
     AskReadinessView,
     ChannelSettingsView,
@@ -37,7 +43,6 @@ from siku.graph.providers import (
     LLM_PROTOCOLS,
     PROTOCOL_ANTHROPIC,
     PROTOCOL_OPENAI_CHAT,
-    HttpxLlmProvider,
 )
 from siku.model_supply import (
     LLM_FALLBACK_VENDOR,
@@ -48,6 +53,7 @@ from siku.model_supply import (
     RerankEnvSettings,
     ResolvedChannel,
     ask_readiness,
+    build_llm_provider,
     resolve_embedding_channel,
     resolve_llm_channel,
     resolve_rerank_channel,
@@ -74,8 +80,6 @@ _ENV_SETTINGS: dict[str, type[BaseSettings]] = {
     "embedding": EmbeddingEnvSettings,
     "rerank": RerankEnvSettings,
 }
-
-_CHANNEL_LABELS: dict[str, str] = {"llm": "LLM", "embedding": "embedding", "rerank": "rerank"}
 
 # 与 ChannelValues 对齐的五个可配置字段
 _SETTING_FIELDS: tuple[str, str, str, str, str] = (
@@ -158,7 +162,7 @@ def masked_view(
 def _validate_value(channel: str, field: str, value: str) -> str:
     """校验单个非空提交值并返回去空白结果；非法即抛中文指引错误。"""
     text = value.strip()
-    label = _CHANNEL_LABELS[channel]
+    label = CHANNEL_LABELS[channel]
     if field == "base_url":
         try:
             parsed = httpx.URL(text)
@@ -237,19 +241,33 @@ def embedding_rebuild_warnings(config: ModelSupplyConfig, data_dir: Path) -> lis
     ]
 
 
-def resolve_probe_target(
-    request: SettingsTestRequest,
-) -> tuple[str, str, str, str | None, str | None, str | None]:
+@dataclass(frozen=True)
+class ProbeTarget:
+    """单通道连通性探测的目标参数（解析结果，不可变）。"""
+
+    channel: str
+    base_url: str
+    model: str
+    api_key: str | None
+    api_key_env: str | None
+    protocol: str | None
+
+
+def _nonblank(value: str | None) -> bool:
+    """字段视为「已填写」：非 None 且含非空白字符。"""
+    return value is not None and value.strip() != ""
+
+
+def resolve_probe_target(request: SettingsTestRequest) -> ProbeTarget:
     """解析探测目标：表单中的非空值优先，其余回落到当前有效通道。
 
-    返回 ``(channel, base_url, model, api_key 明文, api_key_env, protocol)``。
     非法表单值报 422；必需字段仍缺失时沿用通道解析错误。
     """
     channel = request.channel
     # 非空协议覆盖仅对 LLM 通道有效；省略或空白时回落到当前配置。
-    if request.protocol is not None and request.protocol.strip() and channel != "llm":
+    if _nonblank(request.protocol) and channel != "llm":
         raise SettingsValidationError(
-            f"{_CHANNEL_LABELS[channel]} 通道不支持设置接口协议：protocol 仅 LLM 通道可用，请留空。"
+            f"{CHANNEL_LABELS[channel]} 通道不支持设置接口协议：protocol 仅 LLM 通道可用，请留空。"
         )
     protocol_override = (
         _validate_value(channel, "protocol", request.protocol)
@@ -297,7 +315,14 @@ def resolve_probe_target(
         api_key = resolved.api_key.get_secret_value() if resolved and resolved.api_key else None
     api_key_env = api_key_env_override or (resolved.api_key_env if resolved else None)
     protocol = protocol_override or (resolved.protocol if resolved else None)
-    return channel, base_url, model, api_key, api_key_env, protocol
+    return ProbeTarget(
+        channel=channel,
+        base_url=base_url,
+        model=model,
+        api_key=api_key,
+        api_key_env=api_key_env,
+        protocol=protocol,
+    )
 
 
 def probe_channel(
@@ -338,14 +363,16 @@ def _probe_llm(
     protocol: str,
 ) -> None:
     """llm 通道最小探测：按当前协议发起一次固定短语调用。"""
-    provider = HttpxLlmProvider(
-        base_url=base_url,
-        model_id=model,
-        api_key=api_key,
-        api_key_env=api_key_env,
+    provider = build_llm_provider(
+        ResolvedChannel(
+            base_url=base_url,
+            model=model,
+            api_key=SecretStr(api_key) if api_key else None,
+            api_key_env=api_key_env,
+            protocol=protocol,
+        ),
         timeout_seconds=_PROBE_TIMEOUT_SECONDS,
         transport=transport,
-        protocol=protocol,
     )
     try:
         provider.complete(_PROBE_TEXT, _PROBE_TEXT)
@@ -522,8 +549,8 @@ _PROBE_ERROR_MAPPERS: tuple[tuple[type[Exception], _ProbeErrorMapper], ...] = (
 
 def map_probe_error(exc: Exception, channel: str, protocol: str | None = None) -> ErrorMapping:
     """把探测失败映射为稳定错误码和中文指引，不包含上游响应体。"""
-    label = _CHANNEL_LABELS[channel]
+    label = CHANNEL_LABELS[channel]
     for exc_type, mapper in _PROBE_ERROR_MAPPERS:
         if isinstance(exc, exc_type):
             return mapper(exc, label, protocol)
-    return map_domain_error(exc, api_key_env="SIKU_LLM_API_KEY", surface="http")
+    return map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV, surface="http")

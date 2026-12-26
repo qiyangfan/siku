@@ -3,8 +3,8 @@
 import zipfile
 from pathlib import Path
 
-from siku.extractors.common import parse_html
-from siku.extractors.models import ExtractedBlock, ExtractedDocument, ExtractorError
+from siku.extractors.common import document_or_raise, parse_html
+from siku.extractors.models import ExtractedBlock, ExtractedDocument
 
 
 class EpubExtractor:
@@ -26,6 +26,4 @@ class EpubExtractor:
                 if text.strip():
                     title = heading or title
                     blocks.append(ExtractedBlock(text.strip(), f"chapter:{Path(member).stem}"))
-        if not blocks:
-            raise ExtractorError(f"No readable content was extracted from {source_path.name}.")
-        return ExtractedDocument(title=title, blocks=tuple(blocks))
+        return document_or_raise(source_path, blocks, title=title)

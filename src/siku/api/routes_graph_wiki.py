@@ -1,23 +1,25 @@
 """图谱（/api/graph*）与 wiki（/api/wiki*）路由：构建写盘与只读查询。
 
-服务工厂、生成器等依赖已挂在 application.state 上，这里只需额外拿到同步注册表
-用于写锁内的清理态检查；不 import 应用工厂，避免循环导入。
+依赖在注册期经闭包参数捕获（与 routes_library 同一口径），不读请求期
+application.state；不 import 应用工厂，避免循环导入。
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import asdict
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 
 from siku.api.http_help import (
-    _LIBRARY_BUSY_RESPONSE,
-    _WRITE_LOCK_TIMEOUT_SECS,
-    _close_if_supported,
-    _error_response,
+    LIBRARY_BUSY_RESPONSE,
+    WRITE_LOCK_TIMEOUT_SECS,
+    error_response,
+    log_and_map,
 )
 from siku.api.messages import map_domain_error, map_read_error
 from siku.api.models import (
@@ -43,36 +45,85 @@ from siku.api.reading import (
 )
 from siku.graph.community import SummaryIdentity
 from siku.graph.models import GraphExtractor
+from siku.graph.service import GraphBuildResult
 from siku.sync.locking import LibraryWriteBusyError, library_write_lock
 from siku.sync.registry import SyncRegistry
 from siku.sync.removal import ensure_library_writable
+from siku.wiki.service import WikiResult
 from siku.wiki.summarizer import Summarizer
 
 logger = logging.getLogger(__name__)
 
-
-def register_graph_wiki_routes(application: FastAPI, *, sync_registry: SyncRegistry) -> None:
-    _register_graph_build(application, sync_registry=sync_registry)
-    _register_graph_views(application)
-    _register_wiki_routes(application, sync_registry=sync_registry)
+# 与 app.py 的别名同型；本地重声明避免 import 应用工厂（循环导入）。
+GraphBuilder = Callable[..., GraphBuildResult]
+WikiGenerator = Callable[[Path, Summarizer], WikiResult]
 
 
-def _register_graph_build(application: FastAPI, *, sync_registry: SyncRegistry) -> None:
-    """注册图谱与 wiki 路由。"""
+def register_graph_wiki_routes(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    graph_extractor_factory: Callable[[], GraphExtractor],
+    graph_builder: GraphBuilder,
+    wiki_generator: WikiGenerator,
+    summarizer_factory: Callable[[], Summarizer],
+    api_key_env: str,
+    sync_registry: SyncRegistry,
+) -> None:
+    """注册图谱与 wiki 路由；依赖在注册期经闭包捕获，请求期不再读 state。"""
+    _register_graph_build(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        graph_extractor_factory=graph_extractor_factory,
+        graph_builder=graph_builder,
+        summarizer_factory=summarizer_factory,
+        wiki_generator=wiki_generator,
+        api_key_env=api_key_env,
+        sync_registry=sync_registry,
+    )
+    _register_graph_views(application, data_dir=data_dir, api_key_env=api_key_env)
+    _register_wiki_build(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        wiki_generator=wiki_generator,
+        summarizer_factory=summarizer_factory,
+        api_key_env=api_key_env,
+        sync_registry=sync_registry,
+    )
+    _register_wiki_views(application, data_dir=data_dir, api_key_env=api_key_env)
+
+
+def _register_graph_build(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    graph_extractor_factory: Callable[[], GraphExtractor],
+    graph_builder: GraphBuilder,
+    wiki_generator: WikiGenerator,
+    summarizer_factory: Callable[[], Summarizer],
+    api_key_env: str,
+    sync_registry: SyncRegistry,
+) -> None:
+    """注册图谱与 wiki 构建路由。"""
 
     @application.post("/api/graph", response_model=GraphResponse)
     def graph(request: GraphRequest) -> GraphResponse | JSONResponse:
-        target_vault = request.vault or application.state.vault
-        target_data_dir = request.data_dir or application.state.data_dir
+        target_vault = request.vault or vault
+        target_data_dir = request.data_dir or data_dir
         extractor: GraphExtractor | None = None
         try:
-            configured_extractor = application.state.graph_extractor_factory()
+            configured_extractor = graph_extractor_factory()
             extractor = configured_extractor
             # 图谱构建与移除、摄取共用写锁，避免发布已移除内容。
-            with library_write_lock(target_vault, timeout=_WRITE_LOCK_TIMEOUT_SECS):
-                if target_vault == application.state.vault:
-                    ensure_library_writable(application.state.data_dir, sync_registry)
-                result = application.state.graph_builder(
+            with library_write_lock(target_vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+                if target_vault == vault:
+                    # 清理态检查跟随本次实际写入的 data_dir（可能与默认不同）。
+                    ensure_library_writable(target_data_dir, sync_registry)
+                result = graph_builder(
                     target_vault,
                     target_data_dir,
                     extractor,
@@ -80,24 +131,19 @@ def _register_graph_build(application: FastAPI, *, sync_registry: SyncRegistry) 
                     summary_identity=SummaryIdentity(model_id=extractor.model_id),
                 )
         except LibraryWriteBusyError:
-            if extractor is not None:
-                _close_if_supported(extractor)
-                extractor = None
-            return _error_response(*_LIBRARY_BUSY_RESPONSE)
+            # 资源由 finally 统一关闭，这里只转错误响应。
+            return error_response(*LIBRARY_BUSY_RESPONSE)
         except Exception as exc:
-            logger.debug(
-                "API graph failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
+            return log_and_map(
+                logger,
+                "API graph",
                 exc,
-                exc_info=True,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_domain_error(e, api_key_env=api_key_env, surface="http"),
             )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         finally:
             if extractor is not None:
-                _close_if_supported(extractor)
+                extractor.close()
         report = result.report
         return GraphResponse(
             chunks=report.counts.chunks,
@@ -117,18 +163,25 @@ def _register_graph_build(application: FastAPI, *, sync_registry: SyncRegistry) 
         )
 
 
-def _register_graph_views(application: FastAPI) -> None:
+def _register_graph_views(
+    application: FastAPI,
+    *,
+    data_dir: Path,
+    api_key_env: str,
+) -> None:
     @application.get("/api/graph/stats", response_model=GraphStatsResponse)
     def graph_stats_view() -> GraphStatsResponse | JSONResponse:
         """读取节点、边与社区计数及类型分布。"""
         try:
-            stats = graph_stats(application.state.data_dir)
+            stats = graph_stats(data_dir)
         except Exception as exc:
-            logger.debug(
-                "API graph stats failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API graph stats",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return GraphStatsResponse(**asdict(stats))
 
     @application.get("/api/graph/overview", response_model=GraphSubgraphResponse)
@@ -137,13 +190,15 @@ def _register_graph_views(application: FastAPI) -> None:
     ) -> GraphSubgraphResponse | JSONResponse:
         """返回度数最高的 N 个节点及它们之间的边；超限时标记截断。"""
         try:
-            subgraph = graph_overview(application.state.data_dir, limit=limit)
+            subgraph = graph_overview(data_dir, limit=limit)
         except Exception as exc:
-            logger.debug(
-                "API graph overview failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API graph overview",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return GraphSubgraphResponse(**asdict(subgraph))
 
     @application.get("/api/graph/search", response_model=GraphSearchResponse)
@@ -153,15 +208,17 @@ def _register_graph_views(application: FastAPI) -> None:
     ) -> GraphSearchResponse | JSONResponse:
         """按名称大小写不敏感包含匹配搜索实体，按度数降序，超限时标记截断。"""
         if not q.strip():
-            return _error_response(422, "invalid_request", "请求参数无效，请检查后重试。")
+            return error_response(422, "invalid_request", "请求参数无效，请检查后重试。")
         try:
-            subgraph = graph_search(application.state.data_dir, query=q, limit=limit)
+            subgraph = graph_search(data_dir, query=q, limit=limit)
         except Exception as exc:
-            logger.debug(
-                "API graph search failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API graph search",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return GraphSearchResponse(**asdict(subgraph))
 
     @application.get("/api/graph/neighbors/{entity_id}", response_model=GraphSubgraphResponse)
@@ -172,48 +229,56 @@ def _register_graph_views(application: FastAPI) -> None:
     ) -> GraphSubgraphResponse | JSONResponse:
         """返回中心节点的有界 BFS 邻域；节点数超限时标记截断。"""
         try:
-            subgraph = graph_neighbors(
-                application.state.data_dir, entity_id, limit=limit, depth=depth
-            )
+            subgraph = graph_neighbors(data_dir, entity_id, limit=limit, depth=depth)
         except Exception as exc:
-            logger.debug(
-                "API graph neighbors failed: error_class=%s detail=%s", type(exc).__name__, exc
+            return log_and_map(
+                logger,
+                "API graph neighbors",
+                exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return GraphSubgraphResponse(**asdict(subgraph))
 
 
-def _register_wiki_routes(application: FastAPI, *, sync_registry: SyncRegistry) -> None:
+def _register_wiki_build(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    wiki_generator: WikiGenerator,
+    summarizer_factory: Callable[[], Summarizer],
+    api_key_env: str,
+    sync_registry: SyncRegistry,
+) -> None:
+    """注册 wiki 生成路由（写盘面）。"""
+
     @application.post("/api/wiki", response_model=WikiResponse)
     def wiki(request: WikiRequest) -> WikiResponse | JSONResponse:
-        target_data_dir = request.data_dir or application.state.data_dir
+        target_data_dir = request.data_dir or data_dir
         summarizer: Summarizer | None = None
         try:
-            summarizer = application.state.summarizer_factory()
+            summarizer = summarizer_factory()
             # wiki 写盘与移除共用写锁，避免复活已移除内容。
-            with library_write_lock(application.state.vault, timeout=_WRITE_LOCK_TIMEOUT_SECS):
-                ensure_library_writable(application.state.data_dir, sync_registry)
-                result = application.state.wiki_generator(target_data_dir, summarizer)
+            with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+                if target_data_dir == data_dir:
+                    # 清理态检查跟随本次实际写入的 data_dir（自定义目录不拦）。
+                    ensure_library_writable(data_dir, sync_registry)
+                result = wiki_generator(target_data_dir, summarizer)
         except LibraryWriteBusyError:
-            if summarizer is not None:
-                _close_if_supported(summarizer)
-                summarizer = None
-            return _error_response(*_LIBRARY_BUSY_RESPONSE)
+            # 资源由 finally 统一关闭，这里只转错误响应。
+            return error_response(*LIBRARY_BUSY_RESPONSE)
         except Exception as exc:
-            logger.debug(
-                "API wiki failed: error_class=%s error_detail=%s",
-                type(exc).__name__,
+            return log_and_map(
+                logger,
+                "API wiki",
                 exc,
-                exc_info=True,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_domain_error(e, api_key_env=api_key_env, surface="http"),
             )
-            mapping = map_domain_error(
-                exc, api_key_env=application.state.api_key_env, surface="http"
-            )
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         finally:
             if summarizer is not None:
-                _close_if_supported(summarizer)
+                summarizer.close()
         return WikiResponse(
             entries=result.entry_count,
             cache_hits=result.cache_hits,
@@ -221,19 +286,23 @@ def _register_wiki_routes(application: FastAPI, *, sync_registry: SyncRegistry) 
             empty_graph=result.empty_graph,
         )
 
+
+def _register_wiki_views(application: FastAPI, *, data_dir: Path, api_key_env: str) -> None:
+    """注册 wiki 只读路由。"""
+
     @application.get("/api/wiki/entries", response_model=WikiEntriesResponse)
     def wiki_entries_view() -> WikiEntriesResponse | JSONResponse:
         """读取 data/wiki/entries 下的条目清单，不触发生成。"""
         try:
-            entries = list_wiki_entries(application.state.data_dir)
+            entries = list_wiki_entries(data_dir)
         except Exception as exc:
-            logger.debug(
-                "API wiki entries listing failed: error_class=%s detail=%s",
-                type(exc).__name__,
+            return log_and_map(
+                logger,
+                "API wiki entries listing",
                 exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return WikiEntriesResponse(
             entries=[WikiEntrySummaryResponse(**asdict(entry)) for entry in entries]
         )
@@ -242,13 +311,13 @@ def _register_wiki_routes(application: FastAPI, *, sync_registry: SyncRegistry) 
     def wiki_entry_view(community_id: int) -> WikiEntryDetailResponse | JSONResponse:
         """读取单条 wiki 的 Markdown 与时效元数据。"""
         try:
-            entry = read_wiki_entry(application.state.data_dir, community_id)
+            entry = read_wiki_entry(data_dir, community_id)
         except Exception as exc:
-            logger.debug(
-                "API wiki entry detail failed: error_class=%s detail=%s",
-                type(exc).__name__,
+            return log_and_map(
+                logger,
+                "API wiki entry detail",
                 exc,
+                api_key_env=api_key_env,
+                mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-            mapping = map_read_error(exc, api_key_env=application.state.api_key_env)
-            return _error_response(mapping.status_code, mapping.code, mapping.message)
         return WikiEntryDetailResponse(**asdict(entry))

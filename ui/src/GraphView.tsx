@@ -2,55 +2,33 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
-import {
-  Alert,
-  Button,
-  Group,
-  Loader,
-  Paper,
-  Stack,
-  TextInput,
-} from "@mantine/core";
+import { Alert, Button, Group, Paper, Stack, TextInput } from "@mantine/core";
 import {
   buildGraph,
+  connectionFallback,
   getGraphNeighbors,
   getGraphOverview,
   getGraphStats,
+  isApiError,
   searchGraphEntities,
-  type ApiError,
   type GraphEdge,
   type GraphNode,
   type GraphStats,
   type GraphSubgraph,
 } from "./api";
 import { GraphCanvas } from "./GraphCanvas";
+import { LoadingLine, RetryCard } from "./async-gate";
 import { LlmReadinessHint } from "./LlmReadinessHint";
+import { useAskReadiness } from "./use-ask-readiness";
+import { useSequencedAsync } from "./use-sequenced-async";
 
 const OVERVIEW_LIMIT = 200;
 const NEIGHBOR_LIMIT = 50;
 const SEARCH_LIMIT = 20;
 const NEIGHBOR_DEPTH = 1;
-
-function isApiError(error: unknown): error is ApiError {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "code" in error &&
-    typeof error.code === "string" &&
-    "message" in error &&
-    typeof error.message === "string"
-  );
-}
-
-function connectionFallback(caught: unknown): string {
-  return isApiError(caught)
-    ? caught.message
-    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
-}
 
 type GraphModel = {
   nodes: GraphNode[];
@@ -97,6 +75,7 @@ export function GraphView({
   onAskEntity: (name: string) => void;
   onGoToSettings: () => void;
 }) {
+  const readiness = useAskReadiness();
   const [stats, setStats] = useState<GraphStats | null>(null);
   const [model, setModel] = useState<GraphModel | null>(null);
   const [missing, setMissing] = useState(false);
@@ -112,20 +91,20 @@ export function GraphView({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [building, setBuilding] = useState(false);
   const [buildNote, setBuildNote] = useState<string | null>(null);
-  // 各异步操作独立序号：慢响应不得覆盖新操作，也避免 loading 旗标互相卡死。
-  const loadSeqRef = useRef(0);
-  const searchSeqRef = useRef(0);
-  const expandSeqRef = useRef(0);
-  const buildSeqRef = useRef(0);
+  const loadSeq = useSequencedAsync();
+  const searchSeq = useSequencedAsync();
+  const expandSeq = useSequencedAsync();
+  const buildSeq = useSequencedAsync();
 
   const loadGraph = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
+    // loadSeq 为 hook 返回的稳定引用，无需进依赖数组
+    const seq = loadSeq.begin();
     try {
       const [nextStats, overview] = await Promise.all([
         getGraphStats(),
         getGraphOverview(OVERVIEW_LIMIT),
       ]);
-      if (seq !== loadSeqRef.current) {
+      if (!loadSeq.isCurrent(seq)) {
         return;
       }
       setStats(nextStats);
@@ -138,7 +117,7 @@ export function GraphView({
       setMissing(false);
       setLoadError(null);
     } catch (caught: unknown) {
-      if (seq !== loadSeqRef.current) {
+      if (!loadSeq.isCurrent(seq)) {
         return;
       }
       if (isApiError(caught) && caught.code === "graph_missing") {
@@ -147,7 +126,7 @@ export function GraphView({
         setLoadError(connectionFallback(caught));
       }
     }
-  }, []);
+  }, [loadSeq]);
 
   useEffect(() => {
     // 取数落到异步续体：effect 体内不直接触发 setState，避免提交阶段级联渲染
@@ -159,35 +138,35 @@ export function GraphView({
     if (!query) {
       return;
     }
-    const seq = ++searchSeqRef.current;
+    const seq = searchSeq.begin();
     setSearching(true);
     setActionError(null);
     try {
       const result = await searchGraphEntities(query, SEARCH_LIMIT);
-      if (seq !== searchSeqRef.current) {
+      if (!searchSeq.isCurrent(seq)) {
         return;
       }
       setSearchResults(result.nodes);
       setSearchTruncated(result.truncated);
       setSearchTotal(result.total_nodes);
     } catch (caught: unknown) {
-      if (seq !== searchSeqRef.current) {
+      if (!searchSeq.isCurrent(seq)) {
         return;
       }
       setActionError(connectionFallback(caught));
     } finally {
-      if (seq === searchSeqRef.current) {
+      if (searchSeq.isCurrent(seq)) {
         setSearching(false);
       }
     }
-  }, [searchQuery]);
+  }, [searchQuery, searchSeq]);
 
   const expandNeighborhood = useCallback(
     async (node: GraphNode) => {
       if (model === null) {
         return;
       }
-      const seq = ++expandSeqRef.current;
+      const seq = expandSeq.begin();
       setExpanding(true);
       setActionError(null);
       try {
@@ -196,7 +175,7 @@ export function GraphView({
           NEIGHBOR_LIMIT,
           NEIGHBOR_DEPTH,
         );
-        if (seq !== expandSeqRef.current) {
+        if (!expandSeq.isCurrent(seq)) {
           return;
         }
         setModel((current) =>
@@ -204,17 +183,17 @@ export function GraphView({
         );
         setExpanded((current) => new Set(current).add(node.entity_id));
       } catch (caught: unknown) {
-        if (seq !== expandSeqRef.current) {
+        if (!expandSeq.isCurrent(seq)) {
           return;
         }
         setActionError(connectionFallback(caught));
       } finally {
-        if (seq === expandSeqRef.current) {
+        if (expandSeq.isCurrent(seq)) {
           setExpanding(false);
         }
       }
     },
-    [model],
+    [model, expandSeq],
   );
 
   const truncated = model !== null && model.nodes.length < model.totalNodes;
@@ -222,13 +201,13 @@ export function GraphView({
   // 生成走服务端默认幂等缓存路径（等价 `siku graph` 默认行为）：
   // 未变语料零 LLM 调用；真实抽取可达分钟级，请求期不设前端超时
   const runBuild = useCallback(async () => {
-    const seq = ++buildSeqRef.current;
+    const seq = buildSeq.begin();
     setBuilding(true);
     setActionError(null);
     setBuildNote(null);
     try {
       const report = await buildGraph();
-      if (seq !== buildSeqRef.current) {
+      if (!buildSeq.isCurrent(seq)) {
         return;
       }
       // 空语料也会落空产物，必须照常刷新，否则旧画布与磁盘不一致。
@@ -242,16 +221,16 @@ export function GraphView({
       );
       await loadGraph();
     } catch (caught: unknown) {
-      if (seq !== buildSeqRef.current) {
+      if (!buildSeq.isCurrent(seq)) {
         return;
       }
       setActionError(connectionFallback(caught));
     } finally {
-      if (seq === buildSeqRef.current) {
+      if (buildSeq.isCurrent(seq)) {
         setBuilding(false);
       }
     }
-  }, [loadGraph]);
+  }, [loadGraph, buildSeq]);
 
   const communityLegend = useMemo(() => {
     if (stats === null || stats.communities === 0) {
@@ -279,7 +258,10 @@ export function GraphView({
             图谱由笔记投影抽取实体与关系生成，使用「设置」中配置的 LLM
             通道；真实抽取 可能需要几分钟，完成后画布自动加载。
           </p>
-          <LlmReadinessHint onGoToSettings={onGoToSettings} />
+          <LlmReadinessHint
+            readiness={readiness}
+            onGoToSettings={onGoToSettings}
+          />
           {buildNote !== null && (
             <p className="hint" role="status">
               {buildNote}
@@ -322,37 +304,16 @@ export function GraphView({
 
   if (loadError !== null && model === null) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="图谱读取失败"
-      >
-        <p>{loadError}</p>
-        <Button
-          variant="default"
-          type="button"
-          className="button-secondary"
-          onClick={() => void loadGraph()}
-        >
-          重试读取
-        </Button>
-      </Alert>
+        message={loadError}
+        onRetry={() => void loadGraph()}
+      />
     );
   }
 
   if (model === null) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在加载图谱…
-      </Group>
-    );
+    return <LoadingLine label="正在加载图谱…" />;
   }
 
   return (
@@ -390,22 +351,11 @@ export function GraphView({
       {/* 已建态数据保留时 loadError 无渲染落点（全屏错误卡仅在 model===null）：
           生成成功但刷新失败必须显式告警，防统计与画布静默陈旧 */}
       {loadError !== null && (
-        <Alert
-          className="status-card"
-          color="red"
-          role="alert"
+        <RetryCard
           title="图谱刷新失败"
-        >
-          <p>{loadError}</p>
-          <Button
-            variant="default"
-            type="button"
-            className="button-secondary"
-            onClick={() => void loadGraph()}
-          >
-            重试读取
-          </Button>
-        </Alert>
+          message={loadError}
+          onRetry={() => void loadGraph()}
+        />
       )}
 
       <div className="graph-controls">

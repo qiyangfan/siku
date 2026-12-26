@@ -43,6 +43,9 @@ class ScriptedLlmProvider:
             raise step
         return step
 
+    def close(self) -> None:
+        """与 HttpxLlmProvider 接口对齐：装配点 finally 释放路径可用。"""
+
 
 @dataclass
 class FakeGraphExtractor:

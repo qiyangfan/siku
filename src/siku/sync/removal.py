@@ -17,12 +17,11 @@ from siku.retrieve.reduction import (
     recover_pending_reduction,
     remove_staged_reduction,
 )
-from siku.sync.registry import SyncRegistry
+from siku.sync.registry import USER_REMOVED_REASON, SyncRegistry
+from siku.sync.vault_layout import doc_files, quarantine_files
 from siku.wiki.render import wiki_dir_path
 
 logger = logging.getLogger(__name__)
-
-USER_REMOVED_REASON = "user_removed"
 
 
 class SourceNotFoundError(RuntimeError):
@@ -67,17 +66,13 @@ def invalidate_derived_snapshots(data_dir: Path) -> None:
     logger.info("derived graph/wiki snapshots invalidated")
 
 
-def removal_eligibility(
-    registry: SyncRegistry, vault: Path, data_dir: Path, source_id: str
-) -> Path | None:
-    """判定来源是否可走手动移除；返回承载文件定位的 vault（调用方复用）。
+def removal_eligibility(registry: SyncRegistry, vault: Path, source_id: str) -> None:
+    """判定来源是否可走手动移除；不可移除时抛错，可移除时静默返回。
 
     - 无登记、无受管文件、无标记 → ``SourceNotFoundError``
     - 任何 sync_entries 归属引用 → ``SourceSyncManagedError``
     - 其余（含已有未完成 user_removed 标记的重试）→ 合法目标
     """
-    from siku.sync.service import _doc_files, _quarantine_files
-
     for entry in registry.all_entries():
         if entry.doc_source_id == source_id:
             raise SourceSyncManagedError(
@@ -86,8 +81,6 @@ def removal_eligibility(
             )
     tombstones = registry.list_tombstones()
     has_marker = source_id in tombstones
-    has_files = bool(_doc_files(vault, source_id) or _quarantine_files(vault, source_id))
+    has_files = bool(doc_files(vault, source_id) or quarantine_files(vault, source_id))
     if not has_marker and not has_files:
         raise SourceNotFoundError(f"No library source with id {source_id}")
-    del data_dir
-    return vault

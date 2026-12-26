@@ -9,18 +9,24 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO
 from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
 from siku.api.messages import ingest_error_message, map_domain_error
-from siku.api.models import LibraryJobItemResponse, LibraryJobResponse
+from siku.api.models import (
+    ItemStatus,
+    JobKind,
+    JobPhase,
+    JobState,
+    LibraryJobItemResponse,
+    LibraryJobResponse,
+)
 from siku.graph.refresh import GraphRefreshOutcome
 from siku.ingest import IngestError, IngestReport
 from siku.retrieve.models import IndexReport
@@ -29,15 +35,28 @@ from siku.sync.registry import SyncRegistry
 from siku.sync.removal import ensure_library_writable
 from siku.sync.scanner import SourcePlan
 from siku.sync.service import (
+    STAGING_ROOT as STAGING_ROOT_SYNC,
+)
+from siku.sync.service import (
     ScanObserver,
     ScanOpResult,
+)
+from siku.sync.service import (
+    discard_staged as _discard_staged,
 )
 
 logger = logging.getLogger(__name__)
 
 # 上传暂存根目录；按内容哈希分目录，使同内容同名文件得到同一路径并可幂等跳过。
-# 残留文件位于系统临时目录，可安全忽略。
-STAGING_ROOT = Path(tempfile.gettempdir()) / "siku-uploads"
+# 残留文件位于系统临时目录，可安全忽略。与同步扫描的 STAGING_ROOT 共用同一目录。
+STAGING_ROOT = STAGING_ROOT_SYNC
+
+
+def discard_staged(path: Path) -> None:
+    """上传暂存的用毕即删；委托同步层的逐级清空实现（同目录约定）。"""
+    _discard_staged(path)
+
+
 _STAGE_IO_CHUNK = 1024 * 1024
 
 
@@ -65,15 +84,6 @@ def stage_upload(filename: str, stream: BinaryIO) -> Path:
     return target
 
 
-def discard_staged(path: Path) -> None:
-    """用毕即删暂存文件；内容哈希目录仅在空时移除（尽力而为）。"""
-    try:
-        path.unlink(missing_ok=True)
-        path.parent.rmdir()
-    except OSError:
-        logger.debug("staged cleanup skipped: path=%s", path)
-
-
 IndexRunner = Callable[[bool], IndexReport]
 # 图谱自动维护执行体：返回执行或跳过结果及通知。
 GraphRefreshRunner = Callable[[], GraphRefreshOutcome]
@@ -81,23 +91,22 @@ IngestHandler = Callable[[Path, Path], IngestReport]
 # 扫描执行体签名：(full, 槽外计划或 None, 观察者)。None 时由任务体自行生成计划。
 ScanRunner = Callable[[bool, list[SourcePlan] | None, ScanObserver], None]
 PurgeRunner = Callable[[ScanObserver], int]
+# 清理是否只涉及 user_removed 标记（无模型消减发布已完成，可跳过 embedding 索引同步）
+PurgeOnlyUserRemovalsProbe = Callable[[], bool]
 # 单来源确认移除执行体：返回是否完整收尾（False = 取消或可重试失败）
 RemoveRunner = Callable[[str, ScanObserver], bool]
 # 调度线程的槽外检测提供者
 PlanProvider = Callable[[bool], list[SourcePlan]]
-JobKind = Literal["ingest", "rebuild", "scan", "purge", "remove"]
-JobState = Literal["running", "succeeded", "failed", "cancelled"]
-JobPhase = Literal["scanning", "ingesting", "purging", "indexing"]
-ItemStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
 
 
 @dataclass(frozen=True)
 class _JobTargets:
-    """任务管理器的目标环境；三个字段总是一起传递。"""
+    """任务管理器的目标环境；字段总是一起传递，api_key_env 属环境配置。"""
 
     vault: Path
     data_dir: Path | None = None
     registry: SyncRegistry | None = None
+    api_key_env: str = ""
 
 
 @dataclass(frozen=True)
@@ -106,9 +115,9 @@ class _JobRunners:
 
     ingest: IngestHandler
     index: IndexRunner
-    api_key_env: str
     scan: ScanRunner | None = None
     purge: PurgeRunner | None = None
+    purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None
     remove: RemoveRunner | None = None
     graph_refresh: GraphRefreshRunner | None = None
 
@@ -178,16 +187,19 @@ class LibraryJobManager:
         api_key_env: str,
         scan_runner: ScanRunner | None = None,
         purge_runner: PurgeRunner | None = None,
+        purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None,
         remove_runner: RemoveRunner | None = None,
         graph_refresh_runner: GraphRefreshRunner | None = None,
     ) -> None:
-        self._targets = _JobTargets(vault=vault, data_dir=data_dir, registry=registry)
+        self._targets = _JobTargets(
+            vault=vault, data_dir=data_dir, registry=registry, api_key_env=api_key_env
+        )
         self._runners = _JobRunners(
             ingest=ingest_handler,
             index=index_runner,
-            api_key_env=api_key_env,
             scan=scan_runner,
             purge=purge_runner,
+            purge_only_user_removals=purge_only_user_removals,
             remove=remove_runner,
             graph_refresh=graph_refresh_runner,
         )
@@ -244,7 +256,7 @@ class LibraryJobManager:
                         job.state = "failed"
                         job.progress.current = None
                         job.result.error = map_domain_error(
-                            exc, api_key_env=self._runners.api_key_env, surface="http"
+                            exc, api_key_env=self._targets.api_key_env, surface="http"
                         ).message
             finally:
                 self._release_write_lock()
@@ -253,31 +265,44 @@ class LibraryJobManager:
 
     # -- 公开接口（HTTP 端点调用） --
 
-    def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
+    def _begin_job(
+        self,
+        *,
+        kind: JobKind,
+        runner: Callable[..., None],
+        phase: JobPhase = "ingesting",
+        progress: _JobProgress | None = None,
+        staged: list[Path] | None = None,
+        args: tuple[object, ...] = (),
+    ) -> LibraryJobResponse:
+        """五个 start_* 入口的统一骨架：建任务 → 占槽 → 取写锁 → 落终态前先应答。
+
+        锁顺序（manager 锁 → 进程写锁）、事件创建与应答时机与拆分前逐字一致；
+        spawn 在锁外进行，请求线程不等待任务体执行。
+        """
         with self._lock:
             self._raise_if_busy()
             self._acquire_write_lock()
             job = _Job(
-                job_id=uuid4().hex, kind="ingest", progress=_JobProgress(total=len(staged_paths))
+                job_id=uuid4().hex, kind=kind, phase=phase, progress=progress or _JobProgress()
             )
             self._job = job
-            self._staged = list(staged_paths)
+            self._staged = list(staged) if staged is not None else []
             self._cancel = threading.Event()
             response = self._to_response(job)
-        self._spawn(self._run_ingest, job)
+        self._spawn(runner, job, *args)
         return response
 
+    def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
+        return self._begin_job(
+            kind="ingest",
+            runner=self._run_ingest,
+            progress=_JobProgress(total=len(staged_paths)),
+            staged=staged_paths,
+        )
+
     def start_rebuild(self) -> LibraryJobResponse:
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="rebuild")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_rebuild, job)
-        return response
+        return self._begin_job(kind="rebuild", runner=self._run_rebuild)
 
     def start_scan(
         self, *, full: bool = False, plans: list[SourcePlan] | None = None
@@ -289,16 +314,12 @@ class LibraryJobManager:
         """
         if self._runners.scan is None:
             raise RuntimeError("scan runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="scan", phase="scanning")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_scan, job, full, plans)
-        return response
+        return self._begin_job(
+            kind="scan",
+            runner=self._run_scan,
+            phase="scanning",
+            args=(full, plans),
+        )
 
     def try_start_scan(self, *, full: bool = False, plans: list[SourcePlan] | None = None) -> bool:
         """槽空闲时启动自动扫描；忙时跳过本轮。"""
@@ -314,36 +335,19 @@ class LibraryJobManager:
         """物理清理全部已标记文档；唯一删除路径，端点层已强制确认标记。"""
         if self._runners.purge is None:
             raise RuntimeError("purge runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(job_id=uuid4().hex, kind="purge", phase="purging")
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_purge, job)
-        return response
+        return self._begin_job(kind="purge", runner=self._run_purge, phase="purging")
 
     def start_remove(self, source_id: str) -> LibraryJobResponse:
         """单来源确认移除任务；资格由端点层预判，任务体取得写锁后复核。"""
         if self._runners.remove is None:
             raise RuntimeError("remove runner is not configured")
-        with self._lock:
-            self._raise_if_busy()
-            self._acquire_write_lock()
-            job = _Job(
-                job_id=uuid4().hex,
-                kind="remove",
-                phase="purging",
-                progress=_JobProgress(total=1),
-            )
-            self._job = job
-            self._staged = []
-            self._cancel = threading.Event()
-            response = self._to_response(job)
-        self._spawn(self._run_remove, job, source_id)
-        return response
+        return self._begin_job(
+            kind="remove",
+            runner=self._run_remove,
+            phase="purging",
+            progress=_JobProgress(total=1),
+            args=(source_id,),
+        )
 
     def snapshot(self, job_id: str) -> LibraryJobResponse | None:
         with self._lock:
@@ -363,6 +367,13 @@ class LibraryJobManager:
             return self._to_response(job)
 
     # -- 内部实现 --
+
+    def _fail_job(self, job: _Job, message: str) -> None:
+        """任务失败收尾：置 failed 终态、清当前条目并记录错误文案。"""
+        with self._lock:
+            job.state = "failed"
+            job.progress.current = None
+            job.result.error = message
 
     def _raise_if_busy(self) -> None:
         if self._job is not None and self._job.state == "running":
@@ -408,7 +419,7 @@ class LibraryJobManager:
                 _JobItem(
                     name=result.name,
                     path=result.path,
-                    status=result.status,  # type: ignore[arg-type]
+                    status=result.status,
                     detail=result.detail,
                 )
             )
@@ -448,11 +459,9 @@ class LibraryJobManager:
             )
             # 错误文案面向桌面用户：指向设置页，不含配置路径与命令行教程。
             message = map_domain_error(
-                exc, api_key_env=self._runners.api_key_env, surface="http"
+                exc, api_key_env=self._targets.api_key_env, surface="http"
             ).message
-            with self._lock:
-                job.state = "failed"
-                job.result.error = message
+            self._fail_job(job, message)
             return
         if not rebuild:
             self._refresh_graph_after_index(job, cancelled=cancelled)
@@ -571,10 +580,7 @@ class LibraryJobManager:
             logger.debug(
                 "library scan job failed: error_class=%s", type(exc).__name__, exc_info=True
             )
-            with self._lock:
-                job.state = "failed"
-                job.progress.current = None
-                job.result.error = "扫描执行失败：请查看服务日志后重试；已完成的动作保持有效。"
+            self._fail_job(job, "扫描执行失败：请查看服务日志后重试；已完成的动作保持有效。")
             return
         if self._cancel.is_set():
             with self._lock:
@@ -589,10 +595,9 @@ class LibraryJobManager:
         if purge_runner is None:
             raise RuntimeError("purge runner is not configured")
         # user_removed 已由无模型消减发布完成，跳过需要 embedding 的索引同步。
-        only_user_removals = self._targets.registry is not None and all(
-            tombstone.reason == "user_removed"
-            for tombstone in self._targets.registry.list_tombstones().values()
-        )
+        # 判定逻辑在 sync 层（purge_only_user_removals），API 层不读登记表做策略。
+        probe = self._runners.purge_only_user_removals
+        only_user_removals = probe is not None and probe()
         try:
             purge_runner(_JobObserver(self, job))
         except Exception as exc:
@@ -630,12 +635,10 @@ class LibraryJobManager:
                 type(exc).__name__,
                 exc_info=True,
             )
-            with self._lock:
-                job.state = "failed"
-                job.progress.current = None
-                job.result.error = map_domain_error(
-                    exc, api_key_env=self._runners.api_key_env, surface="http"
-                ).message
+            message = map_domain_error(
+                exc, api_key_env=self._targets.api_key_env, surface="http"
+            ).message
+            self._fail_job(job, message)
             return
         with self._lock:
             job.progress.current = None

@@ -10,12 +10,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import tempfile
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from siku.ingest import IngestError, IngestReport
@@ -24,24 +23,33 @@ from siku.retrieve.reduction import (
     remove_staged_reduction,
     stage_index_reduction,
 )
-from siku.sync.registry import SyncEntry, SyncRegistry
-from siku.sync.removal import (
+from siku.sync import vault_layout
+from siku.sync.registry import (
+    ENTRY_LINKED,
+    ENTRY_UNLINKED,
+    MISSING_REASON,
+    SUPERSEDED_REASON,
     USER_REMOVED_REASON,
-    invalidate_derived_snapshots,
-    removal_eligibility,
+    SyncEntry,
+    SyncRegistry,
 )
+from siku.sync.removal import invalidate_derived_snapshots, removal_eligibility
 from siku.sync.scanner import PlannedIngest, SourcePlan, plan_source
+from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME, QUARANTINE_DIR_NAME
+
+# 旧名兼容 re-export：历史调用方仍从此处导入；新代码请改引 siku.sync.vault_layout。
+__all__ = ["ATTACHMENTS_DIR_NAME", "NOTES_DIR_NAME", "QUARANTINE_DIR_NAME"]
 
 logger = logging.getLogger(__name__)
 
-# 附件/投影文件名中嵌入的 source_id 后缀（ingest pipeline _artifact_stem 约定）
-_SOURCE_ID_SUFFIX = re.compile(r"--([0-9a-f]{8,64})$")
-# superseded 文档移入此目录后不再进入索引。
-QUARANTINE_DIR_NAME = "superseded"
 STAGING_ROOT = Path(tempfile.gettempdir()) / "siku-uploads"
 _IO_CHUNK = 1024 * 1024
 
 IngestHandler = Callable[[Path, Path], IngestReport]
+
+
+# 与 api 层 ItemStatus、前端词表共用同一套六值，禁止发明新值。
+ScanStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
 
 
 @dataclass(frozen=True)
@@ -50,7 +58,7 @@ class ScanOpResult:
 
     name: str
     path: str
-    status: str
+    status: ScanStatus
     detail: str | None = None
 
 
@@ -76,12 +84,12 @@ class StagedCopy:
     mtime_ns: int
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+class PlannedContentChangedError(RuntimeError):
+    """计划后上游文件内容已变更；携带按实际内容完成的暂存副本，交调用方按变更惯例处置。"""
+
+    def __init__(self, staged: StagedCopy) -> None:
+        super().__init__("upstream file changed after the scan plan was made")
+        self.staged = staged
 
 
 def stage_file(
@@ -89,9 +97,15 @@ def stage_file(
     *,
     feed_root: Path,
     dir_id: str,
+    expected_hash: str | None = None,
     staging_root: Path = STAGING_ROOT,
 ) -> StagedCopy:
-    """按内容哈希确定性暂存；路径含来源 ID 与相对路径，不同目录的同名文件身份独立。"""
+    """按内容哈希确定性暂存；路径含来源 ID 与相对路径，不同目录的同名文件身份独立。
+
+    ``expected_hash`` 传扫描期算好的哈希时用于边拷边校验（拷贝即读取，无二次全量读）；
+    实测哈希与传入值不一致说明计划后文件已变更，抛
+    :class:`PlannedContentChangedError` 并携带已按实际内容完成的暂存副本。
+    """
     digest = hashlib.sha256()
     staging_root.mkdir(parents=True, exist_ok=True)
     scratch = staging_root / f".stage-{uuid4().hex}.tmp"
@@ -100,19 +114,23 @@ def stage_file(
             for chunk in iter(lambda: source.read(_IO_CHUNK), b""):
                 digest.update(chunk)
                 sink.write(chunk)
+        actual_hash = digest.hexdigest()
         relative = source_path.relative_to(feed_root).as_posix()
-        target = staging_root / digest.hexdigest()[:12] / dir_id / relative
+        target = staging_root / actual_hash[:12] / dir_id / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(scratch, target)
     finally:
         scratch.unlink(missing_ok=True)
     stat = target.stat()
-    return StagedCopy(
+    staged = StagedCopy(
         path=target,
-        content_hash=digest.hexdigest(),
+        content_hash=actual_hash,
         size=stat.st_size,
         mtime_ns=stat.st_mtime_ns,
     )
+    if expected_hash is not None and actual_hash != expected_hash:
+        raise PlannedContentChangedError(staged)
+    return staged
 
 
 def discard_staged(path: Path, *, staging_root: Path = STAGING_ROOT) -> None:
@@ -129,8 +147,12 @@ def discard_staged(path: Path, *, staging_root: Path = STAGING_ROOT) -> None:
 
 def source_id_of_artifact(artifact_path: Path) -> str | None:
     """从附件/投影文件名中解析嵌入的 source_id；非管线命名返回 None。"""
-    match = _SOURCE_ID_SUFFIX.search(artifact_path.stem)
-    return match.group(1) if match else None
+    return vault_layout.source_id_of_artifact(artifact_path)
+
+
+def artifact_basename(artifact_path: Path) -> str:
+    """附件/投影文件名剥离 source_id 后缀后的原始文件名（命名约定的唯一解释点）。"""
+    return vault_layout.artifact_basename(artifact_path)
 
 
 class SyncService:
@@ -154,7 +176,11 @@ class SyncService:
     # ---- 扫描周期 ----
 
     def plan_cycle(self, full: bool = False) -> list[SourcePlan]:
-        """只读检测并生成计划，不修改 vault；检疫移位由 `execute_cycle` 在槽内执行。"""
+        """只读检测并生成计划，不修改 vault 也不写登记库。
+
+        扫描时间（last_scan_at）在计划被 `execute_cycle` 真正执行成功后才登记，
+        被丢弃的陈旧计划与被取消的执行不会污染扫描时间。
+        """
         plans: list[SourcePlan] = []
         for source in self._registry.list_sources():
             if not source.enabled:
@@ -165,7 +191,6 @@ class SyncService:
                 whitelist=self._whitelist,
                 full=full,
             )
-            self._registry.record_scan(source.id)
             plans.append(plan)
         return plans
 
@@ -175,19 +200,29 @@ class SyncService:
         调度线程据此判断「无上游变更也需要进槽跑一轮」的对账情形。
         """
         for tombstone in self._registry.list_tombstones().values():
-            if tombstone.reason == "superseded" and _doc_files(
+            if tombstone.reason == SUPERSEDED_REASON and _doc_files(
                 self._vault, tombstone.doc_source_id
             ):
                 return True
         return False
 
-    def has_pending_work(self, plans: list[SourcePlan]) -> bool:
-        return any(plan.has_work for plan in plans)
+    def purge_only_user_removals(self) -> bool:
+        """当前全部已标记来源是否都为 user_removed（无模型消减发布已完成）。
+
+        未登记来源（registry 为 None 的部署形态不可能出现于此，防御性返回 False）；
+        无任何标记时返回 True（``all()`` 空集语义），与既有判定保持一致。
+        清理任务体据此跳过需要 embedding 的索引同步。
+        """
+        return all(
+            tombstone.reason == USER_REMOVED_REASON
+            for tombstone in self._registry.list_tombstones().values()
+        )
 
     def execute_cycle(self, plans: list[SourcePlan], observer: ScanObserver) -> None:
         """在任务槽内执行计划；先补移中断的检疫移位，并丢弃陈旧计划。
 
         槽外形成的计划不是执行授权：执行前重验来源仍登记且启用，否则整组丢弃。
+        计划执行成功后登记扫描时间（`plan_cycle` 本身不写库）。
         """
         self._reconcile_superseded()
         plans = self._drop_stale_plans(plans)
@@ -195,6 +230,7 @@ class SyncService:
         for plan in plans:
             if not self._run_plan(plan, observer):
                 return
+            self._registry.record_scan(plan.source_id)
 
     def _drop_stale_plans(self, plans: list[SourcePlan]) -> list[SourcePlan]:
         registered = {source.id: source.enabled for source in self._registry.list_sources()}
@@ -273,8 +309,8 @@ class SyncService:
                 ScanOpResult(
                     name=rename.new_path.name,
                     path=str(rename.new_path),
-                    status="skipped",
-                    detail="已识别为改名，仅更新登记，不重复入库。",
+                    status="updated",
+                    detail="已识别为改名，登记已更新，不重复入库。",
                 )
             )
 
@@ -292,7 +328,7 @@ class SyncService:
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
+                    status="updated",
                     detail="来源文件已恢复，缺失标记已解除。",
                 )
             )
@@ -308,15 +344,15 @@ class SyncService:
             self._registry.upsert_entry(_unlinked(entry))
             self._registry.add_tombstone(
                 doc_source_id=entry.doc_source_id,
-                reason="missing",
+                reason=MISSING_REASON,
                 origin_path=upstream_path,
             )
             observer.op_finished(
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
-                    detail="来源文件已消失，文档已标记缺失；磁盘内容保留至显式清理。",
+                    status="removed",
+                    detail="来源文件已消失，已标记缺失待清理；磁盘内容保留至显式清理。",
                 )
             )
 
@@ -324,27 +360,25 @@ class SyncService:
         self, plan: SourcePlan, entries: dict[str, SyncEntry], observer: ScanObserver
     ) -> None:
         """内容未变仅 stat 变化：刷新登记缓存，免得下轮重复哈希。"""
-        for upstream_path, size, mtime_ns, digest in plan.actions.stat_refresh:
+        for refresh in plan.actions.stat_refresh:
+            upstream_path = refresh.upstream_path
             entry = entries.get(upstream_path)
             if entry is None:
                 continue
             self._registry.upsert_entry(
-                SyncEntry(
-                    dir_id=entry.dir_id,
-                    upstream_path=entry.upstream_path,
-                    doc_source_id=entry.doc_source_id,
-                    content_hash=digest,
-                    size=size,
-                    mtime_ns=mtime_ns,
-                    state=entry.state,
+                replace(
+                    entry,
+                    content_hash=refresh.digest,
+                    size=refresh.size,
+                    mtime_ns=refresh.mtime_ns,
                 )
             )
             observer.op_finished(
                 ScanOpResult(
                     name=Path(upstream_path).name,
                     path=upstream_path,
-                    status="skipped",
-                    detail="内容未变，已刷新检测缓存。",
+                    status="updated",
+                    detail="内容未变，仅刷新检测元数据。",
                 )
             )
 
@@ -359,6 +393,17 @@ class SyncService:
                 )
             )
 
+    def _announce_plan_drift(self, upstream: Path, observer: ScanObserver) -> None:
+        """向用户回报「计划后文件已变更，按实际内容入库」。"""
+        observer.op_finished(
+            ScanOpResult(
+                name=upstream.name,
+                path=str(upstream),
+                status="updated",
+                detail="扫描后文件内容又发生了变化，已按最新内容入库。",
+            )
+        )
+
     def _run_ingest_op(
         self, dir_id: str, source_root: str, ingest: PlannedIngest, observer: ScanObserver
     ) -> None:
@@ -367,7 +412,22 @@ class SyncService:
         observer.op_started(upstream.name)
         staged: StagedCopy | None = None
         try:
-            staged = stage_file(upstream, feed_root=Path(source_root), dir_id=dir_id)
+            try:
+                staged = stage_file(
+                    upstream,
+                    feed_root=Path(source_root),
+                    dir_id=dir_id,
+                    expected_hash=ingest.content_hash,
+                )
+            except PlannedContentChangedError as changed:
+                # 计划后文件已变更：沿用既有变更惯例（按新内容入库并对旧版本超替），
+                # 仅在结果里向用户说明哈希对不上。
+                staged = changed.staged
+                logger.info(
+                    "upstream changed after planning, ingesting actual content: file=%s",
+                    upstream,
+                )
+                self._announce_plan_drift(upstream, observer)
             report = self._ingest_handler(staged.path, self._vault)
         except IngestError as exc:
             observer.op_finished(
@@ -441,7 +501,7 @@ class SyncService:
                 content_hash=staged.content_hash,
                 size=ingest.size,
                 mtime_ns=ingest.mtime_ns,
-                state="linked",
+                state=ENTRY_LINKED,
             )
         )
 
@@ -454,7 +514,7 @@ class SyncService:
             return
         self._registry.add_tombstone(
             doc_source_id=old_entry.doc_source_id,
-            reason="superseded",
+            reason=SUPERSEDED_REASON,
             superseded_by=new_source_id,
             origin_path=str(ingest.upstream_path),
         )
@@ -485,7 +545,7 @@ class SyncService:
     def _reconcile_superseded(self) -> None:
         """补移仍留在原位的已标记文档（检疫移位被进程中断时的自愈路径）。"""
         for source_id, tombstone in self._registry.list_tombstones().items():
-            if tombstone.reason == "superseded":
+            if tombstone.reason == SUPERSEDED_REASON:
                 self._move_doc_to_quarantine(source_id)
 
     def _move_doc_to_quarantine(self, doc_source_id: str) -> bool:
@@ -496,7 +556,7 @@ class SyncService:
         """
         moved = False
         for path in _doc_files(self._vault, doc_source_id):
-            role = "notes" if path.parent.name == "notes" else "attachments"
+            role = NOTES_DIR_NAME if path.parent.name == NOTES_DIR_NAME else ATTACHMENTS_DIR_NAME
             target_dir = self._vault / QUARANTINE_DIR_NAME / role
             target_dir.mkdir(parents=True, exist_ok=True)
             try:
@@ -517,6 +577,7 @@ class SyncService:
         ``source_ids=None`` 处理全部已标记来源，传入集合时只处理选定来源。
         ``user_removed`` 必须走完整收尾（文件、索引消减、快照失效）后才清除标记。
         删除失败时保留 tombstone 供重试。
+        本路径不保证索引即时消减：索引侧的最终一致依赖后续 ``sync_index``。
         """
         tombstones = self._registry.list_tombstones()
         if source_ids is None:
@@ -533,22 +594,10 @@ class SyncService:
                     removed += 1
                 continue
             observer.op_started(source_id)
-            # 检疫文件与原位文件都在候选之列：tombstone 先于移位写入时可能两者并存
-            paths = [
-                *_quarantine_files(self._vault, source_id),
-                *_doc_files(self._vault, source_id),
-            ]
-            delete_failed = False
-            for path in paths:
-                try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    delete_failed = True
-                    logger.warning("purge unlink failed: path=%s", path)
-            rel_path = (
-                paths[0].relative_to(self._vault).as_posix()
-                if paths
-                else (tombstone.origin_path or source_id)
+            delete_failed, rel_path = _unlink_doc_files(
+                self._vault,
+                source_id,
+                fallback_rel_path=tombstone.origin_path or source_id,
             )
             if delete_failed:
                 observer.op_finished(
@@ -581,7 +630,7 @@ class SyncService:
         必须在持有同库写锁时调用。取消只在物理删除开始前生效：新增标记和未发布
         暂存产物会撤销，已有重试标记会保留。
         """
-        removal_eligibility(self._registry, self._vault, self._data_dir, source_id)
+        removal_eligibility(self._registry, self._vault, source_id)
         tombstone = self._registry.list_tombstones().get(source_id)
         marker_existed = tombstone is not None
         if observer.is_cancelled():
@@ -601,26 +650,9 @@ class SyncService:
         可重试的失败状态；绝不把半途状态报告为成功。
         """
         observer.op_started(source_id)
-        paths = [
-            *_quarantine_files(self._vault, source_id),
-            *_doc_files(self._vault, source_id),
-        ]
-        vault_root = self._vault.resolve()
-        delete_failed = False
-        rel_path = source_id
-        for path in paths:
-            try:
-                # 两侧都 resolve 后比较；vault 可能是相对路径，未解析时 is_relative_to 会误拒。
-                if path.is_symlink() or not path.resolve().is_relative_to(vault_root):
-                    logger.warning("refusing removal outside managed roots: %s", path)
-                    delete_failed = True
-                    continue
-                path.unlink(missing_ok=True)
-            except OSError:
-                delete_failed = True
-                logger.warning("removal unlink failed: path=%s", path)
-        if paths:
-            rel_path = paths[0].relative_to(self._vault).as_posix()
+        delete_failed, rel_path = _unlink_doc_files(
+            self._vault, source_id, fallback_rel_path=source_id
+        )
         if delete_failed:
             observer.op_finished(
                 ScanOpResult(
@@ -689,50 +721,52 @@ class SyncService:
         return None
 
 
+def _unlink_doc_files(
+    vault: Path,
+    doc_source_id: str,
+    *,
+    fallback_rel_path: str,
+) -> tuple[bool, str]:
+    """删除一个来源在检疫区与原位的全部文件，返回 (是否失败, 展示用相对路径)。
+
+    purge 与 user_removed 两条删除路径的唯一物理删除入口，保证防护口径一致：
+    符号链接或解析后越出 vault 的文件一律拒删并记失败，绝不允许误删 vault 外
+    文件。找不到候选文件时展示用路径取 ``fallback_rel_path``。
+    """
+    # 检疫文件与原位文件都在候选之列：tombstone 先于移位写入时可能两者并存
+    paths = [
+        *_quarantine_files(vault, doc_source_id),
+        *_doc_files(vault, doc_source_id),
+    ]
+    vault_root = vault.resolve()
+    delete_failed = False
+    for path in paths:
+        try:
+            # 两侧都 resolve 后比较；vault 可能是相对路径，未解析时 is_relative_to 会误拒。
+            if path.is_symlink() or not path.resolve().is_relative_to(vault_root):
+                logger.warning("refusing removal outside managed roots: %s", path)
+                delete_failed = True
+                continue
+            path.unlink(missing_ok=True)
+        except OSError:
+            delete_failed = True
+            logger.warning("doc unlink failed: path=%s", path)
+    rel_path = paths[0].relative_to(vault).as_posix() if paths else fallback_rel_path
+    return delete_failed, rel_path
+
+
 def _doc_files(vault: Path, doc_source_id: str) -> list[Path]:
     """文档在 attachments/ 与 notes/ 原位的文件（missing 与对账路径使用）。"""
-    attachments = vault / "attachments"
-    notes = vault / "notes"
-    paths: list[Path] = []
-    if attachments.is_dir():
-        paths.extend(attachments.glob(f"*--{doc_source_id}.*"))
-    if notes.is_dir():
-        paths.extend(notes.glob(f"*--{doc_source_id}.md"))
-    return [path for path in paths if not path.is_symlink()]
+    return vault_layout.doc_files(vault, doc_source_id)
 
 
 def _quarantine_files(vault: Path, doc_source_id: str) -> list[Path]:
-    quarantine = vault / QUARANTINE_DIR_NAME
-    if not quarantine.is_dir():
-        return []
-    # `*--<id>.*` 已同时覆盖原件与 .md 投影（管线命名一致）
-    paths: list[Path] = []
-    for role in ("attachments", "notes"):
-        role_dir = quarantine / role
-        if role_dir.is_dir():
-            paths.extend(role_dir.glob(f"*--{doc_source_id}.*"))
-    return sorted(paths)
+    return vault_layout.quarantine_files(vault, doc_source_id)
 
 
 def _relinked(entry: SyncEntry) -> SyncEntry:
-    return SyncEntry(
-        dir_id=entry.dir_id,
-        upstream_path=entry.upstream_path,
-        doc_source_id=entry.doc_source_id,
-        content_hash=entry.content_hash,
-        size=entry.size,
-        mtime_ns=entry.mtime_ns,
-        state="linked",
-    )
+    return replace(entry, state=ENTRY_LINKED)
 
 
 def _unlinked(entry: SyncEntry) -> SyncEntry:
-    return SyncEntry(
-        dir_id=entry.dir_id,
-        upstream_path=entry.upstream_path,
-        doc_source_id=entry.doc_source_id,
-        content_hash=entry.content_hash,
-        size=entry.size,
-        mtime_ns=entry.mtime_ns,
-        state="unlinked",
-    )
+    return replace(entry, state=ENTRY_UNLINKED)

@@ -10,9 +10,7 @@ import typer
 
 from siku.api.messages import (
     ingest_error_message,
-)
-from siku.api.messages import (
-    retrieval_error_message as _retrieval_error_message,
+    retrieval_error_message,
 )
 from siku.cli.app import (
     DEFAULT_DATA_DIR,
@@ -23,17 +21,9 @@ from siku.cli.app import (
     EmbeddingModelOpt,
     app,
 )
-from siku.cli.core import (
-    close_quietly,
-    embedding_cli_values,
-    embedding_component,
-    fail,
-    library_write_guard,
-)
+from siku.cli.core import cli_write_guard, embedding_component, fail
 from siku.ingest import IngestError, ingest_path
-from siku.model_supply import (
-    channel_slug,
-)
+from siku.model_supply import ChannelValues, channel_slug
 from siku.retrieve.errors import (
     RetrievalError,
 )
@@ -48,7 +38,7 @@ def ingest(
 ) -> None:
     """将文档摄取为本地 Markdown 事实层。"""
     try:
-        with library_write_guard(vault, None):
+        with cli_write_guard(vault, None):
             report = ingest_path(source, vault)
     except IngestError as exc:
         fail(ingest_error_message(exc), exc)
@@ -78,16 +68,20 @@ def index(
     embedding: EmbeddingProvider | None = None
     try:
         embedding_channel, embedding = embedding_component(
-            embedding_cli_values(embedding_base_url, embedding_model, embedding_api_key_env),
+            ChannelValues(
+                base_url=embedding_base_url,
+                model=embedding_model,
+                api_key_env=embedding_api_key_env,
+            ),
             embedding_dimensions,
         )
-        with library_write_guard(vault, data_dir):
+        with cli_write_guard(vault, data_dir):
             report = sync_index(vault, data_dir, embedding, rebuild=rebuild)
     except RetrievalError as exc:
-        fail(f"索引失败: {_retrieval_error_message(exc)}", exc)
+        fail(f"索引失败: {retrieval_error_message(exc)}", exc)
     finally:
         if embedding is not None:
-            close_quietly(embedding)
+            embedding.close()
     channel_label = channel_slug(
         embedding_channel.base_url, embedding_channel.model, rerank_active=False
     )

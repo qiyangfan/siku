@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from tests.fakes import FakeEmbeddingProvider
 
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.ingest import ingest_path
 from siku.retrieve.indexer import database_path, sync_index
 from siku.retrieve.store import SqliteIndex
@@ -49,7 +49,7 @@ def make_service(tmp_path: Path) -> tuple[SyncService, SyncRegistry, Path]:
         vault=vault,
         data_dir=tmp_path / "data",
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     return service, registry, vault
 
@@ -209,6 +209,34 @@ def test_purge_failure_retains_tombstone_for_retry(
     assert registry.list_tombstones() == {}
 
 
+def test_purge_refuses_symlink_same_as_removal(tmp_path: Path) -> None:
+    """purge 与手动移除共用同一删除入口：拒删越界符号链接的防护口径一致。
+
+    修复前 purge 分支直接 unlink，不检查符号链接/越界，防护只在手动移除分支。
+    """
+    service, registry, vault = make_service(tmp_path)
+    feed = tmp_path / "feed"
+    external = tmp_path / "external"
+    feed_write(feed, "a.md", b"# A v1")
+    source = register(registry, feed)
+    service.run_scan_cycle(observer=Recorder())
+    sid_v1 = next(iter(registry.list_entries(source.id).values())).doc_source_id
+    old_attachment = attachment_of(vault, "a--")
+    feed_write(feed, "a.md", b"# A v2")
+    service.run_scan_cycle(observer=Recorder())
+    quarantined = vault / QUARANTINE_DIR_NAME / "attachments" / old_attachment.name
+    assert quarantined.is_file() and not old_attachment.exists()
+    # 检疫移位后原位植入指向外部的符号链接（同源 id）
+    planted = vault / "attachments" / f"evil--{sid_v1}.md"
+    planted.symlink_to(external / "secret.txt")
+
+    assert service.run_purge(Recorder()) == 1
+
+    assert planted.is_symlink()  # 越界链接拒删，外部文件不受影响
+    assert not quarantined.exists()  # 检疫副本照常清理
+    assert registry.list_tombstones() == {}
+
+
 def test_plan_cycle_is_read_only_and_reconcile_runs_in_execute(tmp_path: Path) -> None:
     """plan_cycle 保持只读；待对账的文件只在 execute_cycle 中移位。"""
     service, registry, vault = make_service(tmp_path)
@@ -235,7 +263,7 @@ def test_plan_cycle_is_read_only_and_reconcile_runs_in_execute(tmp_path: Path) -
     # 检测阶段不动任何 vault 字节；无上游变更时也无须进槽
     assert tree_snapshot(vault) == before
     assert live_attachment.is_file()
-    assert service.has_pending_work(plans) is False
+    assert any(plan.has_work for plan in plans) is False
     assert service.pending_reconcile() is True  # 对账需求仍在，调度侧据此取槽
 
     service.execute_cycle(plans, Recorder())

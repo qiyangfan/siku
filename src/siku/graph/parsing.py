@@ -12,6 +12,9 @@ from typing import Any
 from siku.graph.errors import GraphExtractionError
 from siku.graph.models import EntityMention, GraphExtraction, RelationMention
 
+# 既有外部导入方经本模块取用；实现在 siku.textutil。
+from siku.textutil import strip_code_fence
+
 
 def parse_extraction(content: str, *, chunk_id: str) -> GraphExtraction:
     """把 LLM 原始输出解析为领域抽取结果；不合法输入抛 `GraphExtractionError`。"""
@@ -45,7 +48,7 @@ def parse_extraction(content: str, *, chunk_id: str) -> GraphExtraction:
 
 
 def _load_json(content: str, chunk_id: str) -> dict[str, Any]:
-    text = _strip_code_fence(content)
+    text = strip_code_fence(content)
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -55,24 +58,6 @@ def _load_json(content: str, chunk_id: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise GraphExtractionError(f"Chunk {chunk_id}: extractor output must be a JSON object")
     return data
-
-
-def _strip_code_fence(content: str) -> str:
-    """剥掉部分模型附带的 Markdown 代码围栏（多行与单行形态），其余原样保留。"""
-    text = content.strip()
-    if text.startswith("```"):
-        first_newline = text.find("\n")
-        if first_newline != -1:
-            text = text[first_newline + 1 :]
-        else:
-            # 单行形态：```json {...}``` 整行无换行，语言标签一并剥掉
-            text = text[3:].lstrip()
-            head, sep, rest = text.partition(" ")
-            if sep and head.isalnum():
-                text = rest
-        if text.rstrip().endswith("```"):
-            text = text.rstrip()[:-3]
-    return text.strip()
 
 
 def _require_list(data: dict[str, Any], key: str, chunk_id: str) -> list[Any]:

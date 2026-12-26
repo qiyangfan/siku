@@ -23,6 +23,7 @@ from siku.extractors import (
     extractor_registry,
     legacy_office_target,
 )
+from siku.hashing import sha256_of
 
 Status = Literal["created", "updated", "skipped"]
 
@@ -98,15 +99,8 @@ class IngestReport:
         return len(self.ignored_paths)
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _source_id(path: Path) -> str:
+    """文档路径的稳定短标识；-- 后缀嵌入附件与投影文件名（sync.service 同约定）。"""
     return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
 
 
@@ -225,7 +219,7 @@ def _is_attachment_current(attachment_path: Path, content_hash: str) -> bool:
     if not attachment_path.exists():
         return False
     try:
-        return _sha256(attachment_path) == content_hash
+        return sha256_of(attachment_path) == content_hash
     except OSError:
         return False
 
@@ -279,7 +273,7 @@ def _ingest_file(
 ) -> IngestItem:
     """摄取单个已确认有抽取器的文件。"""
     try:
-        content_hash = _sha256(path)
+        content_hash = sha256_of(path)
     except OSError as exc:
         raise IngestError(f"Failed to read {path.name}: {exc}") from exc
     source_id = _source_id(path)

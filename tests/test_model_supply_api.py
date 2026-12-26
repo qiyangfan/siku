@@ -70,8 +70,8 @@ def supply_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _RecordingFak
         fakes.reranker_builds.append(1)
         return fakes.reranker
 
-    monkeypatch.setattr("siku.api.app.build_embedding_provider", fake_build_embedding)
-    monkeypatch.setattr("siku.api.app.build_reranker_provider", fake_build_reranker)
+    monkeypatch.setattr("siku.model_supply.build_embedding_provider", fake_build_embedding)
+    monkeypatch.setattr("siku.model_supply.build_reranker_provider", fake_build_reranker)
 
     write_note(tmp_path / "vault")
     sync_index(tmp_path / "vault", tmp_path / "data", fakes.embedding)
@@ -137,7 +137,7 @@ def test_rerank_channel_absent_falls_back_to_rrf_only(
     def fail_build(_channel: object) -> FakeRerankerProvider:
         raise AssertionError("rerank 通道未配置时不应构造 reranker")
 
-    monkeypatch.setattr("siku.api.app.build_reranker_provider", fail_build)
+    monkeypatch.setattr("siku.model_supply.build_reranker_provider", fail_build)
     client = TestClient(create_app(data_dir=tmp_path / "data", embedding_supply=_SUPPLY))
     response = client.post("/api/search", json={"query": "知识图谱"})
     assert response.status_code == 200

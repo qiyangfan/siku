@@ -82,6 +82,9 @@ class DeterministicSummarizer:
     def __init__(self) -> None:
         self.calls = 0
 
+    def close(self) -> None:
+        """与 CommunitySummarizer 接口对齐。"""
+
     def summarize(self, members: Sequence[object], relations: Sequence[object]) -> str:
         self.calls += 1
         names = "、".join(member.name for member in members)  # type: ignore[attr-defined]

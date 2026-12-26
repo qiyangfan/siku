@@ -6,37 +6,46 @@
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from siku.api.models import LibraryResponse, LibrarySourceResponse
 from siku.extractors import extractor_registry
+from siku.hashing import sha256_of
 from siku.retrieve.errors import RetrievalError
 from siku.retrieve.indexer import database_path
 from siku.retrieve.models import DocumentRecord
 from siku.retrieve.notes_reader import read_frontmatter
 from siku.retrieve.store import SqliteIndex
-from siku.sync.registry import SyncRegistry, SyncTombstone
-from siku.sync.removal import USER_REMOVED_REASON
-from siku.sync.service import QUARANTINE_DIR_NAME, _doc_files, _quarantine_files
+from siku.sync.registry import (
+    AUTO_CLEANABLE_REASONS,
+    USER_REMOVED_REASON,
+    SyncRegistry,
+    SyncTombstone,
+)
+from siku.sync.service import (
+    QUARANTINE_DIR_NAME,
+    _doc_files,
+    _quarantine_files,
+    artifact_basename,
+    source_id_of_artifact,
+)
+from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME
+
+# 与 LibrarySourceResponse.ingest_status 的字面量集保持一致；收敛 annotate 用。
+IngestStatus = Literal[
+    "ingested",
+    "stale",
+    "pending",
+    "ignored",
+    "missing",
+    "superseded",
+    "removing",
+]
 
 logger = logging.getLogger(__name__)
-
-# 附件文件名中嵌入的 source_id 后缀（pipeline._artifact_stem 命名约定）
-_SOURCE_ID_SUFFIX = re.compile(r"--[0-9a-f]{8,64}$")
-_READ_CHUNK = 1024 * 1024
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for chunk in iter(lambda: source.read(_READ_CHUNK), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 @dataclass(frozen=True)
@@ -64,7 +73,7 @@ class AttachmentDigestCache:
         entry = self._entries.get(key)
         if entry is not None and entry.size == stat.st_size and entry.mtime_ns == stat.st_mtime_ns:
             return entry.digest
-        digest = _sha256_file(path)
+        digest = sha256_of(path)
         self._entries[key] = _DigestEntry(stat.st_size, stat.st_mtime_ns, digest)
         return digest
 
@@ -124,11 +133,13 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
     digest = (
         ctx.digest_cache.digest_of(attachment)
         if ctx.digest_cache is not None
-        else _sha256_file(attachment)
+        else sha256_of(attachment)
     )
-    document = _read_document(ctx.vault / "notes" / f"{attachment.stem}.md", ctx.vault)
+    document = _read_document(ctx.vault / NOTES_DIR_NAME / f"{attachment.stem}.md", ctx.vault)
+    # source_id 只算一次：来自投影 frontmatter，缺失时按命名约定从附件路径派生。
+    source_id = document.source_id if document is not None else source_id_of_artifact(attachment)
     if attachment.suffix.lower() not in ctx.whitelist:
-        ingest_status: str = "ignored"
+        ingest_status: IngestStatus = "ignored"
         index_status: Literal["indexed", "stale", "missing"] = "missing"
     else:
         ingest_status = (
@@ -136,13 +147,9 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
             if document is None
             else ("ingested" if document.source_hash == digest else "stale")
         )
-        source_id = (
-            document.source_id if document is not None else (_source_id_match(attachment.stem))
-        )
         index_status = _index_status_for(
-            source_id, digest, f"notes/{attachment.stem}.md", ctx.manifest
+            source_id, digest, f"{NOTES_DIR_NAME}/{attachment.stem}.md", ctx.manifest
         )
-    source_id = document.source_id if document is not None else _source_id_match(attachment.stem)
     # tombstone 覆盖推导状态：user_removed 保持可重试，missing/superseded 可清理。
     removable = source_id is not None and source_id not in ctx.managed_ids
     if source_id is not None and ctx.tombstones is not None:
@@ -154,23 +161,19 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
             else:
                 # 其他标记不可手动移除；missing/superseded 可走全量清理。
                 removable = False
-                if tombstone.reason in ("missing", "superseded") and ingest_status in (
+                if tombstone.reason in AUTO_CLEANABLE_REASONS and ingest_status in (
                     "ingested",
                     "stale",
                 ):
                     ingest_status = tombstone.reason
-    name = (
-        document.source_name
-        if document is not None
-        else _SOURCE_ID_SUFFIX.sub("", attachment.stem) + attachment.suffix
-    )
+    name = document.source_name if document is not None else artifact_basename(attachment)
     return LibrarySourceResponse(
         name=name,
         path=attachment.relative_to(ctx.vault).as_posix(),
         source_hash=digest,
         source_id=source_id,
         removable=removable,
-        ingest_status=ingest_status,  # type: ignore[arg-type]
+        ingest_status=ingest_status,
         index_status=index_status,
         origin_path=(ctx.origins or {}).get(source_id or ""),
     )
@@ -183,13 +186,10 @@ def _quarantine_row(
     digest_cache: AttachmentDigestCache | None = None,
 ) -> LibrarySourceResponse:
     """检疫目录中的原件行：固定为 superseded，索引必不包含。"""
-    if digest_cache is not None:
-        digest = digest_cache.digest_of(original)
-    else:
-        digest = _sha256_file(original)
-    source_id = _source_id_match(original.stem)
+    digest = digest_cache.digest_of(original) if digest_cache is not None else sha256_of(original)
+    source_id = source_id_of_artifact(original)
     return LibrarySourceResponse(
-        name=_SOURCE_ID_SUFFIX.sub("", original.stem) + original.suffix,
+        name=artifact_basename(original),
         path=original.relative_to(vault).as_posix(),
         source_hash=digest,
         source_id=source_id,
@@ -198,11 +198,6 @@ def _quarantine_row(
         index_status="missing",
         origin_path=(origins or {}).get(source_id or ""),
     )
-
-
-def _source_id_match(stem: str) -> str | None:
-    match = _SOURCE_ID_SUFFIX.search(stem)
-    return match.group(0)[2:] if match else None
 
 
 def _origin_index(
@@ -232,7 +227,7 @@ def _collect_attachment_rows(
     list[LibrarySourceResponse], dict[str, str] | None, set[str], dict[str, SyncTombstone] | None
 ]:
     """扫描 attachments/：逐文件成行，扫描期消失或不可读的文件跳过而非报 500。"""
-    attachments = vault / "attachments"
+    attachments = vault / ATTACHMENTS_DIR_NAME
     tombstones = registry.list_tombstones() if registry is not None else None
     origins, managed_ids = _origin_index(registry)
     ctx = _RowContext(
@@ -265,7 +260,7 @@ def _collect_quarantine_rows(
     digest_cache: AttachmentDigestCache | None,
 ) -> list[LibrarySourceResponse]:
     """扫描 quarantine/attachments/：只列附件原件；notes/ 下的投影副本不展示。"""
-    quarantine_originals = vault / QUARANTINE_DIR_NAME / "attachments"
+    quarantine_originals = vault / QUARANTINE_DIR_NAME / ATTACHMENTS_DIR_NAME
     if not quarantine_originals.is_dir():
         return []
     try:
@@ -299,7 +294,7 @@ def _collect_remnant_rows(
             *_doc_files(vault, source_id),
         ]
         if remnants:
-            name = _SOURCE_ID_SUFFIX.sub("", remnants[0].stem) + remnants[0].suffix
+            name = artifact_basename(remnants[0])
             path = remnants[0].relative_to(vault).as_posix()
         else:
             name = f"移除未完成的资料（{source_id[:8]}）"

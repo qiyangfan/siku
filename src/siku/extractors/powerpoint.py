@@ -2,7 +2,12 @@
 
 from pathlib import Path
 
-from siku.extractors.models import ExtractedBlock, ExtractedDocument, ExtractorError
+from siku.extractors.common import document_or_raise
+from siku.extractors.models import (
+    ExtractedBlock,
+    ExtractedDocument,
+    ExtractorError,
+)
 
 
 class PowerPointExtractor:
@@ -28,6 +33,4 @@ class PowerPointExtractor:
             text = "\n\n".join(value for value in texts if value)
             if text:
                 blocks.append(ExtractedBlock(text, f"slide:{index}"))
-        if not blocks:
-            raise ExtractorError(f"No readable content was extracted from {source_path.name}.")
-        return ExtractedDocument(source_path.stem, tuple(blocks))
+        return document_or_raise(source_path, blocks)

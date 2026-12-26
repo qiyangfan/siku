@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from tests.document_fixtures import make_text_pdf
 from tests.fakes import FakeEmbeddingProvider
 
-from siku.extractors import extractor_registry
+from siku.extractors import suffix_whitelist
 from siku.graph.errors import GraphArtifactsMissingError
 from siku.ingest import ingest_path
 from siku.retrieve.indexer import database_path, sync_index, vectors_dir_path
@@ -72,7 +72,7 @@ def make_service(tmp_path: Path) -> tuple[SyncService, SyncRegistry, Path, Path]
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     return service, registry, vault, data_dir
 
@@ -239,6 +239,8 @@ def test_index_reduction_needs_no_model_endpoint(tmp_path: Path) -> None:
         assert index.get_meta("embedding_model_id") == "fake-embed"
         assert index.get_meta("embedding_dimensions") == "4"
         db_commit = index.get_meta("vectors_commit")
+        # 消减目标键只服务暂存期，发布后不得残留于最终索引（R23）。
+        assert not index.get_meta("reduction_targets")
     finally:
         index.close()
     assert read_commit_marker(vectors_dir_path(data_dir)) == db_commit
@@ -566,7 +568,7 @@ def test_removal_endpoint_contract_via_api(tmp_path: Path) -> None:
     assert response.status_code == 422
     assert response.json()["code"] == "remove_confirm_required"
 
-    response = client.post("/api/library/remove", json={"source_id": "deadbeef", "confirmed": True})
+    response = client.post("/api/library/remove", json={"source_id": "deadbeef", "confirm": True})
     assert response.status_code == 404
     assert response.json()["code"] == "source_not_found"
 
@@ -582,12 +584,12 @@ def test_removal_endpoint_contract_via_api(tmp_path: Path) -> None:
     assert sync_row is not None and sync_row["removable"] is False
     sync_refused = client.post(
         "/api/library/remove",
-        json={"source_id": sync_row["source_id"], "confirmed": True},
+        json={"source_id": sync_row["source_id"], "confirm": True},
     )
     assert sync_refused.status_code == 409
     assert sync_refused.json()["code"] == "source_sync_managed"
 
-    response = client.post("/api/library/remove", json={"source_id": source_id, "confirmed": True})
+    response = client.post("/api/library/remove", json={"source_id": source_id, "confirm": True})
     assert response.status_code == 200
     job = _poll_job_done(client, response.json()["job_id"])
     assert job["state"] == "succeeded", job
@@ -664,7 +666,7 @@ def test_removal_works_with_relative_vault_path(
         vault=vault,
         data_dir=data_dir,
         ingest_handler=ingest_path,
-        whitelist=set(extractor_registry()),
+        whitelist=suffix_whitelist(),
     )
     external = tmp_path / "external"
     source_id = ingest_manual(vault, external, "a.md", b"# A")

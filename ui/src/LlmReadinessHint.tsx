@@ -1,43 +1,18 @@
-import { useEffect, useState } from "react";
 import { Button, Group } from "@mantine/core";
-import { getSettings, type AskReadiness } from "./api";
+import type { AskReadiness } from "./api";
 
 /**
- * wiki/图谱空态的模型就绪提示（不门控）；缺少 LLM 凭证时给出设置入口，
- * 读取失败时静默省略。
+ * wiki/图谱空态的模型就绪提示（不门控）；缺少/无效 LLM 凭证时给出设置入口。
+ * 纯展示组件：readiness 由调用方经 useAskReadiness（或 App 单源）取得，
+ * null（加载中/读取失败/形状不合规）时静默省略。
  */
 export function LlmReadinessHint({
+  readiness,
   onGoToSettings,
 }: {
+  readiness: AskReadiness | null;
   onGoToSettings: () => void;
 }) {
-  const [readiness, setReadiness] = useState<AskReadiness | null>(null);
-
-  useEffect(() => {
-    let current = true;
-    getSettings()
-      .then((settings) => {
-        if (!current) {
-          return;
-        }
-        const candidate = settings.ask_readiness;
-        setReadiness(
-          typeof candidate?.ready === "boolean" &&
-            Array.isArray(candidate?.missing)
-            ? candidate
-            : null,
-        );
-      })
-      .catch(() => {
-        if (current) {
-          setReadiness(null);
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, []);
-
   if (readiness === null) {
     return null;
   }

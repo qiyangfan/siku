@@ -21,6 +21,28 @@ import {
 } from "./api";
 import { formatDateTime } from "./datetime";
 
+type LibraryJobKind = "ingest" | "rebuild" | "scan" | "purge" | "remove";
+
+// 各任务类型进行中文案（ingest/scan/purge 带计数，rebuild/remove 无计数）
+const JOB_KIND_RUNNING_TEXT: Record<LibraryJobKind, string> = {
+  ingest: "正在摄取",
+  rebuild: "正在全量重建索引…",
+  scan: "正在扫描",
+  purge: "正在清理",
+  remove: "正在从资料库移除…",
+};
+
+function jobKindProgressText(job: LibraryJob, indexing: boolean): string {
+  // 同步重建索引时整体显示为索引同步中
+  if (indexing) {
+    return "正在同步检索索引…";
+  }
+  if (job.kind === "rebuild" || job.kind === "remove") {
+    return JOB_KIND_RUNNING_TEXT[job.kind];
+  }
+  return `${JOB_KIND_RUNNING_TEXT[job.kind]}（${job.done}/${job.total}）`;
+}
+
 const INGEST_STATUS_LABEL: Record<LibraryIngestStatus, string> = {
   ingested: "已摄取",
   stale: "待重抽",
@@ -419,19 +441,7 @@ function LibraryRunningStatus({
       aria-live="polite"
     >
       <div className="library-progress">
-        <strong>
-          {indexing
-            ? "正在同步检索索引…"
-            : job.kind === "rebuild"
-              ? "正在全量重建索引…"
-              : job.kind === "scan"
-                ? `正在扫描（${job.done}/${job.total}）`
-                : job.kind === "purge"
-                  ? `正在清理（${job.done}/${job.total}）`
-                  : job.kind === "remove"
-                    ? "正在从资料库移除…"
-                    : `正在摄取（${job.done}/${job.total}）`}
-        </strong>
+        <strong>{jobKindProgressText(job, indexing)}</strong>
         {indexing === false && job.current !== null && (
           <p className="library-current-file">{job.current}</p>
         )}

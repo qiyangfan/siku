@@ -114,3 +114,18 @@ class SearchResult:
     vector_score: float | None
     hybrid_score: float
     rerank_score: float
+
+    def to_payload(self) -> dict[str, object]:
+        """检索命中 → 稳定 JSON：citation 摊平，键序即对外契约。"""
+        return {
+            "chunk_id": self.chunk_id,
+            "source_name": self.citation.source_name,
+            "note_path": self.citation.note_path,
+            "source_hash": self.citation.source_hash,
+            "anchor": self.citation.anchor,
+            "text": self.text,
+            "bm25_score": self.bm25_score,
+            "vector_score": self.vector_score,
+            "hybrid_score": self.hybrid_score,
+            "rerank_score": self.rerank_score,
+        }

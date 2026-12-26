@@ -20,6 +20,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -27,8 +28,10 @@ from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
     DEFAULT_BASE_URL,
     DEFAULT_MODEL_ID,
+    DEFAULT_TIMEOUT_SECONDS,
     LLM_PROTOCOLS,
     PROTOCOL_OPENAI_CHAT,
+    HttpxLlmProvider,
 )
 from siku.retrieve.api_providers import ApiEmbeddingProvider, ApiRerankerProvider
 from siku.retrieve.errors import (
@@ -37,6 +40,7 @@ from siku.retrieve.errors import (
     ModelNotAvailableError,
 )
 from siku.retrieve.providers import base_url_host
+from siku.retrieve.service import SearchService
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +453,27 @@ def _llm_env_fallback_from_merged(merged: ChannelValues) -> ResolvedChannel | No
     )
 
 
+def _resolve_api_channel(
+    channel: str,
+    flag_hint: str,
+    section: ChannelValues,
+    env_settings: type[BaseSettings],
+    cli: ChannelValues | None,
+    config_path: Path | None,
+) -> ResolvedChannel:
+    """embedding/rerank 通道的公共解析骨架：合并分层、拒绝协议、缺失报指引。"""
+    merged = _resolve_channel(section, env_settings, cli)
+    _reject_channel_protocol(channel, merged.protocol)
+    if not merged.base_url or not merged.model:
+        raise ModelNotAvailableError(_channel_guidance(channel, flag_hint, config_path))
+    return ResolvedChannel(
+        base_url=merged.base_url,
+        model=merged.model,
+        api_key=merged.api_key,
+        api_key_env=merged.api_key_env,
+    )
+
+
 def resolve_embedding_channel(
     cli: ChannelValues | None = None,
     *,
@@ -457,17 +482,13 @@ def resolve_embedding_channel(
 ) -> ResolvedChannel:
     """解析 embedding 通道；必需值全层缺失时报配置指引错误，不回退内置端点。"""
     supply = config if config is not None else load_config(config_path)
-    merged = _resolve_channel(supply.embedding, EmbeddingEnvSettings, cli)
-    _reject_channel_protocol("embedding", merged.protocol)
-    if not merged.base_url or not merged.model:
-        raise ModelNotAvailableError(
-            _channel_guidance("embedding", "--embedding-base-url / --embedding-model", config_path)
-        )
-    return ResolvedChannel(
-        base_url=merged.base_url,
-        model=merged.model,
-        api_key=merged.api_key,
-        api_key_env=merged.api_key_env,
+    return _resolve_api_channel(
+        "embedding",
+        "--embedding-base-url / --embedding-model",
+        supply.embedding,
+        EmbeddingEnvSettings,
+        cli,
+        config_path,
     )
 
 
@@ -479,17 +500,34 @@ def resolve_rerank_channel(
 ) -> ResolvedChannel:
     """解析 rerank 通道；仅在使用 rerank API 模式时调用，缺失同样报配置指引。"""
     supply = config if config is not None else load_config(config_path)
-    merged = _resolve_channel(supply.rerank, RerankEnvSettings, cli)
-    _reject_channel_protocol("rerank", merged.protocol)
-    if not merged.base_url or not merged.model:
-        raise ModelNotAvailableError(
-            _channel_guidance("rerank", "--rerank-base-url / --rerank-model", config_path)
-        )
-    return ResolvedChannel(
-        base_url=merged.base_url,
-        model=merged.model,
-        api_key=merged.api_key,
-        api_key_env=merged.api_key_env,
+    return _resolve_api_channel(
+        "rerank",
+        "--rerank-base-url / --rerank-model",
+        supply.rerank,
+        RerankEnvSettings,
+        cli,
+        config_path,
+    )
+
+
+def build_llm_provider(
+    channel: ResolvedChannel,
+    *,
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    transport: httpx.BaseTransport | None = None,
+) -> HttpxLlmProvider:
+    """把解析后的 LLM 通道装配为 provider；全部装配点的单一路径。
+
+    明文凭证直接注入，``api_key_env`` 缺省回退与 HttpxLlmProvider 缺省一致。
+    """
+    return HttpxLlmProvider(
+        base_url=channel.base_url,
+        model_id=channel.model,
+        api_key=channel.api_key.get_secret_value() if channel.api_key else None,
+        api_key_env=channel.api_key_env or DEFAULT_API_KEY_ENV,
+        timeout_seconds=timeout_seconds,
+        transport=transport,
+        protocol=channel.protocol,
     )
 
 
@@ -534,3 +572,37 @@ def channel_slug(base_url: str, model: str, *, rerank_active: bool) -> str:
     model_label = re.sub(r"[^a-zA-Z0-9]+", "-", model).strip("-").lower()
     suffix = "-rerank" if rerank_active else ""
     return f"{host_label}-{model_label}{suffix}"
+
+
+def build_search_service(
+    embedding_supply: ChannelValues | None,
+    rerank_supply: ChannelValues | None,
+    data_dir: Path,
+    dimensions: int | None = None,
+) -> SearchService:
+    """装配检索服务：解析 embedding → rerank 缺配按 none 兜底 → 构造 SearchService。
+
+    embedding 通道不可用（``ModelNotAvailableError``）直接抛出，由调用方转为入口层
+    错误；rerank 通道不可用按 ``reranker=None`` 处理（与 CLI ``_reranker_component``
+    同口径）。SearchService 构造失败时关闭已建 embedding provider，避免连接泄漏。
+    """
+    embedding_channel = resolve_embedding_channel(embedding_supply)
+    embedding = build_embedding_provider(embedding_channel, dimensions=dimensions)
+    reranker = None
+    try:
+        try:
+            rerank_channel = resolve_rerank_channel(rerank_supply)
+        except ModelNotAvailableError:
+            rerank_channel = None
+        if rerank_channel is not None:
+            reranker = build_reranker_provider(rerank_channel)
+        return SearchService(data_dir, embedding, reranker)
+    except Exception:
+        embedding.close()
+        raise
+
+
+def build_answer_provider(llm_supply: ChannelValues | None) -> HttpxLlmProvider:
+    """解析 LLM 通道并构建问答 provider；全部入口层共用的单一路径。"""
+    channel = resolve_llm_channel(llm_supply)
+    return build_llm_provider(channel)

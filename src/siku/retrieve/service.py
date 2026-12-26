@@ -14,25 +14,23 @@ from pathlib import Path
 from siku.retrieve.errors import (
     IndexCorruptError,
     InvalidQueryError,
-    ModelConfigMismatchError,
     ProviderError,
 )
 from siku.retrieve.index_artifacts import (
-    commit_markers_match,
     database_path,
+    ensure_commit_consistency,
     vectors_dir_path,
 )
-from siku.retrieve.indexer import ensure_index_text_version
+from siku.retrieve.indexer import check_model_metadata, ensure_index_text_version
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.retrieve.providers import (
     EmbeddingProvider,
-    IndexModelMetadata,
     RerankerProvider,
     validate_embedding_output,
 )
 from siku.retrieve.store import SqliteIndex
 from siku.retrieve.tokenizer import TOKENIZER_VERSION, tokenize_query
-from siku.retrieve.vector_store import LanceVectorStore, read_commit_marker
+from siku.retrieve.vector_store import LanceVectorStore
 
 logger = logging.getLogger(__name__)
 
@@ -94,34 +92,9 @@ class SearchService:
         index = SqliteIndex.open(database_path(self._data_dir))
         try:
             ensure_index_text_version(index)
-            stored = IndexModelMetadata.from_meta_dict(index.model_metadata())
-            if stored is None:
-                raise IndexCorruptError(
-                    "Index is missing embedding model metadata; "
-                    "run 'siku index --rebuild' to regenerate it."
-                )
-            if not stored.matches_provider(
-                self._embedding.model_id,
-                self._embedding.model_revision,
-                self._embedding.dimensions,
-                TOKENIZER_VERSION,
-            ):
-                raise ModelConfigMismatchError(
-                    f"Index model metadata {stored.as_meta_dict()} does not match "
-                    f"configured embedding provider "
-                    f"(model_id={self._embedding.model_id!r}, "
-                    f"dimensions={self._embedding.dimensions}, "
-                    f"tokenizer={TOKENIZER_VERSION!r}). "
-                    "Run 'siku index --rebuild' to rebuild the index."
-                )
-            db_commit = index.get_meta("vectors_commit")
+            check_model_metadata(index, self._embedding, TOKENIZER_VERSION)
             vectors_dir = vectors_dir_path(self._data_dir)
-            vectors_commit = read_commit_marker(vectors_dir) if vectors_dir.is_dir() else None
-            if not commit_markers_match(db_commit, vectors_commit):
-                raise IndexCorruptError(
-                    "Index metadata and vector store commit markers do not match; "
-                    "run 'siku index --rebuild' to regenerate the index."
-                )
+            ensure_commit_consistency(index, vectors_dir)
             vector_store = LanceVectorStore.open(vectors_dir)
         except Exception:
             index.close()
@@ -130,10 +103,9 @@ class SearchService:
 
     def close(self) -> None:
         """释放两个 provider 的连接池；索引与向量库在每次检索内开合。"""
-        for provider in (self._embedding, self._reranker):
-            release = getattr(provider, "close", None)
-            if callable(release):
-                release()
+        self._embedding.close()
+        if self._reranker is not None:
+            self._reranker.close()
 
     def search(self, query: str, options: SearchOptions | None = None) -> list[SearchResult]:
         """执行固定顺序的混合检索；合法但无命中的查询返回空列表。"""

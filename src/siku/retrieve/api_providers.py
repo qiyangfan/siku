@@ -34,6 +34,14 @@ def reset_dimension_cache() -> None:
     _dimension_cache.clear()
 
 
+def _resolve_credential(api_key: str | None, api_key_env: str | None) -> str | None:
+    """凭证明文优先，其次按环境变量名惰性读取；都缺失返回 None。"""
+    raw = (
+        api_key if api_key is not None else (os.environ.get(api_key_env, "") if api_key_env else "")
+    )
+    return raw.strip() or None
+
+
 def _auth_headers(api_key: str | None) -> dict[str, str]:
     """有凭证才发送 Authorization 头；本地无凭证端点保持请求头干净。"""
     if api_key:
@@ -129,12 +137,7 @@ class ApiEmbeddingProvider:
         self._client.close()
 
     def _resolve_api_key(self) -> str | None:
-        raw = (
-            self._api_key
-            if self._api_key is not None
-            else (os.environ.get(self._api_key_env, "") if self._api_key_env else "")
-        )
-        return raw.strip() or None
+        return _resolve_credential(self._api_key, self._api_key_env)
 
     def _embed_batch(self, batch: list[str]) -> list[list[float]]:
         payload = {"model": self.model_id, "input": batch}
@@ -213,11 +216,7 @@ class ApiRerankerProvider:
         """返回与 texts 等长、按原顺序对齐的相关性分数序列；失败抛领域错误。"""
         if not texts:
             return []
-        raw = (
-            self._api_key
-            if self._api_key is not None
-            else (os.environ.get(self._api_key_env, "") if self._api_key_env else "")
-        )
+        raw = _resolve_credential(self._api_key, self._api_key_env)
         payload = {
             "model": self.model_id,
             "query": query,
@@ -228,7 +227,7 @@ class ApiRerankerProvider:
         try:
             response = self._client.post(
                 f"{self._base_url}/rerank",
-                headers=_auth_headers(raw.strip() or None),
+                headers=_auth_headers(raw),
                 json=payload,
             )
         except (httpx.HTTPError, httpx.InvalidURL, RuntimeError) as exc:

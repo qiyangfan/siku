@@ -29,6 +29,7 @@ from siku.mcp import server as mcp_server
 from siku.mcp.server import McpToolError
 from siku.retrieve.errors import InvalidQueryError
 from siku.retrieve.models import Citation, SearchResult
+from siku.sync.locking import WRITE_LOCK_TIMEOUT_SECS
 
 # ---------------------------------------------------------------------------
 # 假上游
@@ -506,8 +507,8 @@ class TestWriteMutex:
                     str(tmp_path / "whatever.md"), vault=vault, data_dir=data_dir
                 )
             elapsed = time.monotonic() - started
-            assert excinfo.value.code == "library_job_busy"
-            assert elapsed >= mcp_server._MCP_WRITE_LOCK_TIMEOUT_SECS * 0.9
+            assert excinfo.value.code == "library_write_busy"
+            assert elapsed >= WRITE_LOCK_TIMEOUT_SECS * 0.9
         finally:
             release.write_text("1", encoding="utf-8")
             proc.join(timeout=15)

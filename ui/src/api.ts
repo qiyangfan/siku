@@ -3,6 +3,23 @@ export type ApiError = {
   message: string;
 };
 
+export function isApiError(error: unknown): error is ApiError {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string" &&
+    "message" in error &&
+    typeof error.message === "string"
+  );
+}
+
+export function connectionFallback(caught: unknown): string {
+  return isApiError(caught)
+    ? caught.message
+    : "无法连接本地服务，请确认 siku serve --with-ui 正在运行。";
+}
+
 /** HTTP 错误载体：保留稳定 code 字段，同时满足 Error 抛出约定。 */
 class ApiHttpError extends Error implements ApiError {
   readonly code: string;
@@ -62,6 +79,35 @@ export type AskReadiness = {
   // 跨层合并后取值非法的稳定 token；保存覆盖不了，话术由界面生成。
   invalid?: string[];
 };
+
+/**
+ * 就绪字段缺失或形状非法时按「不可得」处理（返回 null）：不置灰，避免展示空指引。
+ * 解析层唯一入口：App 门控与空态提示都经此归一，禁止各组件手写宽严不一的校验。
+ * 严校验 `!ready && missing.length === 0` 视为自相矛盾拒收；
+ * invalid 非必需：形状合法才保留，供界面区分「缺失」与「无效」话术。
+ */
+export function normalizeReadiness(value: unknown): AskReadiness | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const candidate = value as Partial<AskReadiness>;
+  if (
+    typeof candidate.ready !== "boolean" ||
+    !Array.isArray(candidate.missing)
+  ) {
+    return null;
+  }
+  if (!candidate.ready && candidate.missing.length === 0) {
+    return null;
+  }
+  // invalid 非必需：形状合法才保留，供界面区分「缺失」与「无效」话术
+  const invalid = Array.isArray(candidate.invalid)
+    ? candidate.invalid
+    : undefined;
+  return invalid === undefined
+    ? { ready: candidate.ready, missing: candidate.missing }
+    : { ready: candidate.ready, missing: candidate.missing, invalid };
+}
 
 // LLM 通道厂商环境变量回退的端点描述（不含凭证明文）；旧内核缺失该字段时按无回退处理
 type LlmEnvFallback = {
@@ -495,7 +541,7 @@ export async function removeLibraryDocument(
     await fetch("/api/library/remove", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_id: sourceId, confirmed: true }),
+      body: JSON.stringify({ source_id: sourceId, confirm: true }),
     }),
   );
 }

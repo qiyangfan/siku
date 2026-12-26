@@ -5,8 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from siku.sync.registry import SyncEntry, SyncRegistry, SyncSource
-from siku.sync.scanner import plan_source, sha256_of
+from siku.hashing import sha256_of
+from siku.sync.registry import ENTRY_LINKED, EntryState, SyncEntry, SyncRegistry, SyncSource
+from siku.sync.scanner import plan_source
 
 WHITELIST = {".md"}
 
@@ -20,7 +21,7 @@ def make_source(registry: SyncRegistry, feed: Path) -> SyncSource:
 
 
 def entry_for(
-    upstream: str, digest: str, *, size: int, mtime: int, state: str = "linked"
+    upstream: str, digest: str, *, size: int, mtime: int, state: EntryState = ENTRY_LINKED
 ) -> SyncEntry:
     return SyncEntry(
         dir_id="unused",
@@ -110,7 +111,13 @@ def test_same_content_different_mtime_refreshes_stat_only(tmp_path: Path) -> Non
     assert plan.actions.ingests == []
     assert len(plan.actions.stat_refresh) == 1
     refreshed = plan.actions.stat_refresh[0]
-    assert refreshed[0] == upstream and refreshed[1] == size and refreshed[2] == bumped
+    assert (
+        refreshed.upstream_path == upstream
+        and refreshed.size == size
+        and refreshed.mtime_ns == bumped
+    )
+    # 仅 stat 变化也算有活可干：调度侧据此把它送进任务槽（has_work 契约）
+    assert plan.has_work
 
 
 def test_full_scan_rehashes_even_when_stat_unchanged(tmp_path: Path) -> None:

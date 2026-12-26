@@ -120,6 +120,10 @@ class GraphExtractor(Protocol):
         """从单个检索块抽取实体与关系；失败必须抛领域错误而非 SDK 异常。"""
         ...
 
+    def close(self) -> None:
+        """释放底层引擎资源（LLM 连接池等）；装配点 finally 调用。"""
+        ...
+
 
 def entity_id_from_name(normalized_name: str) -> str:
     """由规范化名称派生确定性实体身份。"""

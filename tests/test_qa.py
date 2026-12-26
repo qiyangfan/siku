@@ -62,6 +62,9 @@ class FakeAnswerProvider:
         self.calls.append((system, user))
         return self.response
 
+    def close(self) -> None:
+        """测试替身无资源可释放。"""
+
 
 def test_context_packer_assigns_deterministic_ids_and_preserves_order() -> None:
     packed = ContextPacker().pack([result("b"), result("a")])
@@ -112,6 +115,20 @@ def test_duplicate_citations_are_deduplicated_by_first_occurrence() -> None:
     response = service.ask("问题", top_k=2, candidate_k=2)
 
     assert [citation.citation_id for citation in response.citations] == ["C2", "C1"]
+
+
+def test_fenced_json_output_is_parsed_like_graph_extraction() -> None:
+    """部分模型无视指令附带代码围栏：与图谱抽取同口径剥掉后再解析。"""
+    raw = (
+        "```json\n"
+        + json.dumps({"answer": "答案", "citation_ids": ["C1"], "insufficient_evidence": False})
+        + "\n```"
+    )
+    provider = FakeAnswerProvider(raw)
+    response = AnswerService(FakeSearch([result()]), provider).ask("问题")
+
+    assert response.answer == "答案"
+    assert [citation.citation_id for citation in response.citations] == ["C1"]
 
 
 def test_empty_search_is_deterministic_and_does_not_call_provider() -> None:
