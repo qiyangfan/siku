@@ -233,12 +233,26 @@ def inspect_staged_reduction(data_dir: Path) -> StagedReduction | None:
     return StagedReduction(commit_id=commits[0], removed_source_ids=targets)
 
 
+def _clear_reduction_targets(final_db: Path) -> None:
+    """发布完成后清掉最终索引里的消减目标元数据键。
+
+    该键只服务于暂存期（`inspect_staged_reduction` 只读暂存索引），
+    发布后留在正式索引里属于残留垃圾，清空以保持最终 meta 干净。
+    """
+    final_index = SqliteIndex.open_if_exists(final_db)
+    if final_index is None:
+        return
+    final_index.set_meta(_TARGETS_META_KEY, "")
+    final_index.checkpoint_and_close()
+
+
 def publish_staged_reduction(data_dir: Path, staged: StagedReduction) -> None:
     """把已验证暂存对按「先向量、后 SQLite」切换为正式索引。"""
     final_db = database_path(data_dir)
     final_vectors = vectors_dir_path(data_dir)
     tmp_db, tmp_vectors = _staged_paths(data_dir)
     replace_staged_pair(final_db, final_vectors, tmp_db, tmp_vectors)
+    _clear_reduction_targets(final_db)
     logger.info(
         "index reduction published: removed=%d commit=%s",
         len(staged.removed_source_ids),
