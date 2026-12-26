@@ -167,13 +167,9 @@ def _register_library_source_create(
             )
         try:
             source = sync_registry.add_source(resolved, enabled=request.enabled)
-        except SourceAlreadyRegisteredError:
-            # 领域异常优先：注册表显式声明的重复登记。
-            return error_response(
-                409, "source_already_registered", "该目录已登记为来源，无需重复添加。"
-            )
-        except sqlite3.IntegrityError:
-            # 并发注册同一真实路径时由 UNIQUE 约束兜底。
+        except (SourceAlreadyRegisteredError, sqlite3.IntegrityError) as exc:
+            # 领域异常优先；并发注册同一真实路径时由 UNIQUE 约束兜底，响应一致。
+            logger.debug("API source registration rejected: %s", type(exc).__name__)
             return error_response(
                 409, "source_already_registered", "该目录已登记为来源，无需重复添加。"
             )

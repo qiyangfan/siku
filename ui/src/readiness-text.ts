@@ -1,5 +1,3 @@
-import type { AskReadiness } from "./api";
-
 // missing token 的中文说明；内核只出机器 token（App 问答门控与设置页无效警示共用）
 const MISSING_LABELS: Record<string, string> = {
   "llm.api_key": "LLM 通道的 API key",
@@ -28,16 +26,4 @@ export function invalidTokenText(token: string): string {
     );
   }
   return `模型通道存在无效配置（${token}）：请修正后重启服务。`;
-}
-
-// 问答门控卡的就绪概览（readiness 已过 normalizeReadiness，invalid 只可能来自类型层）
-export function readinessHint(readiness: AskReadiness): string | null {
-  const invalidTokens = readiness.invalid ?? [];
-  if (invalidTokens.length > 0) {
-    return invalidTokenText(invalidTokens[0] ?? "");
-  }
-  if (!readiness.ready && readiness.missing.length > 0) {
-    return describeMissing(readiness.missing);
-  }
-  return null;
 }

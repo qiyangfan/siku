@@ -50,13 +50,12 @@ import { describeMissing } from "./readiness-text";
 import {
   loadQuestionSuggestions,
   type QuestionSuggestion,
+  type SuggestionState,
 } from "./question-suggestions";
 import "./styles.css";
 
 type HealthState = "loading" | "ready" | "offline";
 type AskState = "idle" | "loading" | "success" | "error";
-export type SuggestionState =
-  "idle" | "loading" | "ready" | "empty" | "unavailable";
 type ViewName = "ask" | "browse" | "graph" | "wiki" | "library" | "settings";
 
 const NAV_ITEMS: Array<{ name: ViewName; label: string; icon?: ReactNode }> = [

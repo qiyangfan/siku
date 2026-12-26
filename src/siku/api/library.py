@@ -101,11 +101,12 @@ PlanProvider = Callable[[bool], list[SourcePlan]]
 
 @dataclass(frozen=True)
 class _JobTargets:
-    """任务管理器的目标环境；三个字段总是一起传递。"""
+    """任务管理器的目标环境；字段总是一起传递，api_key_env 属环境配置。"""
 
     vault: Path
     data_dir: Path | None = None
     registry: SyncRegistry | None = None
+    api_key_env: str = ""
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,6 @@ class _JobRunners:
 
     ingest: IngestHandler
     index: IndexRunner
-    api_key_env: str
     scan: ScanRunner | None = None
     purge: PurgeRunner | None = None
     purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None
@@ -191,11 +191,12 @@ class LibraryJobManager:
         remove_runner: RemoveRunner | None = None,
         graph_refresh_runner: GraphRefreshRunner | None = None,
     ) -> None:
-        self._targets = _JobTargets(vault=vault, data_dir=data_dir, registry=registry)
+        self._targets = _JobTargets(
+            vault=vault, data_dir=data_dir, registry=registry, api_key_env=api_key_env
+        )
         self._runners = _JobRunners(
             ingest=ingest_handler,
             index=index_runner,
-            api_key_env=api_key_env,
             scan=scan_runner,
             purge=purge_runner,
             purge_only_user_removals=purge_only_user_removals,
@@ -255,7 +256,7 @@ class LibraryJobManager:
                         job.state = "failed"
                         job.progress.current = None
                         job.result.error = map_domain_error(
-                            exc, api_key_env=self._runners.api_key_env, surface="http"
+                            exc, api_key_env=self._targets.api_key_env, surface="http"
                         ).message
             finally:
                 self._release_write_lock()
@@ -458,7 +459,7 @@ class LibraryJobManager:
             )
             # 错误文案面向桌面用户：指向设置页，不含配置路径与命令行教程。
             message = map_domain_error(
-                exc, api_key_env=self._runners.api_key_env, surface="http"
+                exc, api_key_env=self._targets.api_key_env, surface="http"
             ).message
             self._fail_job(job, message)
             return
@@ -635,7 +636,7 @@ class LibraryJobManager:
                 exc_info=True,
             )
             message = map_domain_error(
-                exc, api_key_env=self._runners.api_key_env, surface="http"
+                exc, api_key_env=self._targets.api_key_env, surface="http"
             ).message
             self._fail_job(job, message)
             return
