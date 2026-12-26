@@ -18,9 +18,13 @@ _REQUIRED_FIELDS = ("source_id", "source_hash", "source_name", "extractor")
 _SOURCE_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _SOURCE_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
 _FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---[ \t]*\r?\n?", re.DOTALL)
+# 无捕获组版本：仅供 strip_frontmatter 做整体剥离 sub，不参与字段解析。
+_FRONTMATTER_STRIP_RE = re.compile(r"\A---\r?\n.*?\r?\n---[ \t]*\r?\n?", re.DOTALL)
 _FIELD_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*)[ \t]*:[ \t]*(.+?)[ \t]*$")
 _HEADING1_RE = re.compile(r"^#\s+")
 _SECTION_RE = re.compile(r"^##\s+(.+?)\s*$")
+# 与 reading.py 原本地正则一致：多行模式下抓取全部二级标题文本。
+_SECTION_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 # 投影区块首行的溯源注释，解析正文时剔除。
 _COMMENT_RE = re.compile(r"^<!--\s*source_hash:")
 
@@ -197,6 +201,19 @@ def read_note(note_path: Path, vault_root: Path) -> tuple[DocumentRecord, tuple[
             )
         )
     return document, tuple(parsed)
+
+
+def strip_frontmatter(text: str) -> str:
+    """剥掉投影开头的 frontmatter 区块，返回剩余正文原文。
+
+    无 frontmatter 时原样返回；匹配到则只剥第一处并去掉紧跟的空行。
+    """
+    return _FRONTMATTER_STRIP_RE.sub("", text, count=1).lstrip("\r\n")
+
+
+def section_anchors(body: str) -> list[str]:
+    """按出现顺序返回正文里全部二级标题（`## 标题`）的标题文本。"""
+    return _SECTION_HEADING_RE.findall(body)
 
 
 def scan_note_frontmatters(vault_root: Path) -> list[DocumentRecord]:

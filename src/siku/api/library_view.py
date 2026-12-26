@@ -32,6 +32,7 @@ from siku.sync.service import (
     artifact_basename,
     source_id_of_artifact,
 )
+from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME
 
 # 与 LibrarySourceResponse.ingest_status 的字面量集保持一致；收敛 annotate 用。
 IngestStatus = Literal[
@@ -134,7 +135,9 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
         if ctx.digest_cache is not None
         else sha256_of(attachment)
     )
-    document = _read_document(ctx.vault / "notes" / f"{attachment.stem}.md", ctx.vault)
+    document = _read_document(ctx.vault / NOTES_DIR_NAME / f"{attachment.stem}.md", ctx.vault)
+    # source_id 只算一次：来自投影 frontmatter，缺失时按命名约定从附件路径派生。
+    source_id = document.source_id if document is not None else source_id_of_artifact(attachment)
     if attachment.suffix.lower() not in ctx.whitelist:
         ingest_status: IngestStatus = "ignored"
         index_status: Literal["indexed", "stale", "missing"] = "missing"
@@ -144,13 +147,9 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
             if document is None
             else ("ingested" if document.source_hash == digest else "stale")
         )
-        source_id = (
-            document.source_id if document is not None else source_id_of_artifact(attachment)
-        )
         index_status = _index_status_for(
-            source_id, digest, f"notes/{attachment.stem}.md", ctx.manifest
+            source_id, digest, f"{NOTES_DIR_NAME}/{attachment.stem}.md", ctx.manifest
         )
-    source_id = document.source_id if document is not None else source_id_of_artifact(attachment)
     # tombstone 覆盖推导状态：user_removed 保持可重试，missing/superseded 可清理。
     removable = source_id is not None and source_id not in ctx.managed_ids
     if source_id is not None and ctx.tombstones is not None:
@@ -228,7 +227,7 @@ def _collect_attachment_rows(
     list[LibrarySourceResponse], dict[str, str] | None, set[str], dict[str, SyncTombstone] | None
 ]:
     """扫描 attachments/：逐文件成行，扫描期消失或不可读的文件跳过而非报 500。"""
-    attachments = vault / "attachments"
+    attachments = vault / ATTACHMENTS_DIR_NAME
     tombstones = registry.list_tombstones() if registry is not None else None
     origins, managed_ids = _origin_index(registry)
     ctx = _RowContext(
@@ -261,7 +260,7 @@ def _collect_quarantine_rows(
     digest_cache: AttachmentDigestCache | None,
 ) -> list[LibrarySourceResponse]:
     """扫描 quarantine/attachments/：只列附件原件；notes/ 下的投影副本不展示。"""
-    quarantine_originals = vault / QUARANTINE_DIR_NAME / "attachments"
+    quarantine_originals = vault / QUARANTINE_DIR_NAME / ATTACHMENTS_DIR_NAME
     if not quarantine_originals.is_dir():
         return []
     try:

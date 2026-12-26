@@ -17,13 +17,12 @@ from siku.graph.models import Community, Entity, Relation
 from siku.graph.store import load_graph
 from siku.retrieve.errors import NoteParseError
 from siku.retrieve.models import DocumentRecord
-from siku.retrieve.notes_reader import read_frontmatter
+from siku.retrieve.notes_reader import read_frontmatter, section_anchors, strip_frontmatter
+from siku.sync.vault_layout import NOTES_DIR_NAME
 from siku.wiki.render import ENTRIES_DIR_NAME, WIKI_DIR_NAME, entry_file_name
 
 logger = logging.getLogger(__name__)
 
-_FRONTMATTER_RE = re.compile(r"\A---\r?\n.*?\r?\n---[ \t]*\r?\n?", re.DOTALL)
-_SECTION_HEADING_RE = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
 # 与 ``wiki.render.entry_file_name`` 使用相同的编号格式。
 _ENTRY_FILE_RE = re.compile(r"community-([0-9]{4})\.md\Z")
 
@@ -142,14 +141,14 @@ def read_note_detail(vault: Path, source_id: str) -> NoteDetailData:
                 text = note_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
                 raise NoteParseError(f"Failed to read projection {note_path.name}: {exc}") from exc
-            body = _FRONTMATTER_RE.sub("", text, count=1).lstrip("\r\n")
+            body = strip_frontmatter(text)
             return NoteDetailData(
                 source_id=record.source_id,
                 source_name=record.source_name,
                 note_path=record.note_path,
                 source_hash=record.source_hash,
                 extractor=record.extractor,
-                anchors=_SECTION_HEADING_RE.findall(body),
+                anchors=section_anchors(body),
                 content=body,
             )
     raise NoteNotFoundError(f"Unknown note source_id: {source_id}")
@@ -302,7 +301,7 @@ def _scan_records(vault: Path) -> list[DocumentRecord]:
 
     与索引的全量扫描不同：浏览面宁可少列一条，也不整体失败。
     """
-    notes_dir = vault / "notes"
+    notes_dir = vault / NOTES_DIR_NAME
     if not notes_dir.is_dir():
         return []
     try:

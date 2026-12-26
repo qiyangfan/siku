@@ -36,10 +36,9 @@ from siku.graph.store import cache_file_path, save_graph
 from siku.retrieve.errors import NotesDirMissingError
 from siku.retrieve.models import ChunkRecord
 from siku.retrieve.notes_reader import read_note
+from siku.sync.vault_layout import NOTES_DIR_NAME
 
 logger = logging.getLogger(__name__)
-
-VAULT_NOTES_DIR = "notes"
 
 
 @dataclass(frozen=True)
@@ -55,7 +54,7 @@ def load_chunks(vault: Path) -> tuple[ChunkRecord, ...]:
 
     复用 `retrieve.notes_reader` 的解析器，本模块不重复实现投影解析。
     """
-    notes_dir = vault / VAULT_NOTES_DIR
+    notes_dir = vault / NOTES_DIR_NAME
     if not notes_dir.is_dir():
         raise NotesDirMissingError(f"No notes directory under vault: {notes_dir}")
     chunks: list[ChunkRecord] = []

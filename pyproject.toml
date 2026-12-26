@@ -215,6 +215,10 @@ source_modules = [
     "siku.model_supply",
 ]
 forbidden_modules = ["siku.api", "siku.cli", "siku.mcp", "siku.sidecar", "siku.sync"]
+# vault 子目录名常量以 sync.vault_layout 为唯一来源（G11），graph 只读该常量模块。
+ignore_imports = [
+    "siku.graph.service -> siku.sync.vault_layout",
+]
 
 [[tool.importlinter.contracts]]
 name = "检索内核不依赖摄取与同步"
