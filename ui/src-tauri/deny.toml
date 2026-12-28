@@ -7,10 +7,11 @@
 unmaintained = "workspace"
 # RUSTSEC-2026-0724（zbus <6.9.0，Linux D-Bus 消息 DoS，medium 5.5）：
 # 唯一 ignore 例外——修复版 zbus 6.9.0 与上游 tauri-plugin-single-instance
-# 2.5.5 的 `zbus = "5.9"` 声明 semver 不兼容，物理上无法升级（上游 stable
-# 尚未放开 zbus 6；3.0 仍在 alpha）。实际风险低：仅本地单用户的
-# single-instance 检测面。解除条件：上游 stable 放开 zbus ≥6.9 后立即
-# `cargo update` 并删除本条 ignore（2026-12-28 加入，勿新增其他例外）。
+# 的 `zbus = "5.9"` 声明 semver 不兼容，物理上无法升级。2026-12-28 已核查
+# 上游全线均未迁移 zbus 6：v2 分支 workspace 钉 "5.9"、3.0.0-alpha.3 仍为
+# "^5.9"（且要求 tauri 3 alpha）。实际风险低：仅本地单用户的 single-instance
+# 检测面。解除条件：任一上游 stable 放开 zbus ≥6.9 后立即 `cargo update`
+# 并删除本条 ignore（2026-12-28 加入，勿新增其他例外）。
 ignore = ["RUSTSEC-2026-0724"]
 
 [bans]
