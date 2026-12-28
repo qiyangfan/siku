@@ -522,34 +522,43 @@ fn emit_startup_event(app: &tauri::AppHandle, generation: u64, event: StartupEve
     true
 }
 
-/// 仅回收仍登记在有效启动代际中的 sidecar。
-fn stop_previous_sidecar(app: &tauri::AppHandle, generation: u64) -> bool {
-    let process = {
-        let state = app.state::<SidecarState>();
-        let mut registry = lock_unpoisoned(&state.registry);
+/// 锁内取走待回收的 sidecar：`previous_only` 走 `take_previous` 并要求代际有效
+/// （重试/退出兜底语义：无进程也算成功）；否则走 `take_generation`——容忍代际
+/// 已失效的取走，避免旧监视器误杀用户已重新启动的进程。
+fn take_stoppable_sidecar(
+    app: &tauri::AppHandle,
+    generation: u64,
+    previous_only: bool,
+) -> Option<SidecarProcess> {
+    let state = app.state::<SidecarState>();
+    let mut registry = lock_unpoisoned(&state.registry);
+    if previous_only {
         if !registry.is_current(generation) {
-            return false;
+            return None;
         }
         registry.take_previous(generation)
-    };
-    if let Some(process) = process {
+    } else {
+        registry.take_generation(generation)
+    }
+}
+
+/// 仅回收仍登记在有效启动代际中的 sidecar；代际有效即成功（无进程也算成功）。
+fn stop_previous_sidecar(app: &tauri::AppHandle, generation: u64) -> bool {
+    if let Some(process) = take_stoppable_sidecar(app, generation, true) {
         terminate_sidecar(process);
     }
     true
 }
 
-/// 仅回收指定启动代际的 sidecar，避免旧监视器误杀用户已重新启动的进程。
+/// 仅回收指定启动代际的 sidecar：取到并回收才算成功。
 fn stop_sidecar_generation(app: &tauri::AppHandle, generation: u64) -> bool {
-    let process = {
-        let state = app.state::<SidecarState>();
-        let mut registry = lock_unpoisoned(&state.registry);
-        registry.take_generation(generation)
-    };
-    if let Some(process) = process {
-        terminate_sidecar(process);
-        return true;
+    match take_stoppable_sidecar(app, generation, false) {
+        Some(process) => {
+            terminate_sidecar(process);
+            true
+        }
+        None => false,
     }
-    false
 }
 
 fn install_sidecar(app: &tauri::AppHandle, generation: u64, process: SidecarProcess) -> bool {
@@ -584,6 +593,14 @@ enum ProcessProbe {
     Retire,
 }
 
+/// 代际复核 + 进程回收探测的组合前置：代际失效返回 None（线程立即退役）。
+fn probe_sidecar(app: &tauri::AppHandle, generation: u64) -> Option<ProcessProbe> {
+    if !is_current_generation(app, generation) {
+        return None;
+    }
+    Some(reap_exited_process(app, generation))
+}
+
 /// 锁内复核代际并探测 sidecar 进程；已退出或状态不明时取走进程交调用方回收。
 fn reap_exited_process(app: &tauri::AppHandle, generation: u64) -> ProcessProbe {
     let state = app.state::<SidecarState>();
@@ -599,20 +616,14 @@ fn reap_exited_process(app: &tauri::AppHandle, generation: u64) -> ProcessProbe 
     }
     let status = process.child.try_wait();
     match status {
-        Ok(Some(_)) => match registry.process.take() {
-            Some(process) => ProcessProbe::Reap {
-                exited: true,
-                process,
-            },
-            None => ProcessProbe::Retire,
-        },
-        Err(_) => match registry.process.take() {
-            Some(process) => ProcessProbe::Reap {
-                exited: false,
-                process,
-            },
-            None => ProcessProbe::Retire,
-        },
+        // 已退出与状态不明同走回收路径：取走登记交调用方释放进程树，仅标志不同。
+        outcome @ (Ok(Some(_)) | Err(_)) => {
+            let exited = matches!(outcome, Ok(Some(_)));
+            match registry.process.take() {
+                Some(process) => ProcessProbe::Reap { exited, process },
+                None => ProcessProbe::Retire,
+            }
+        }
         Ok(None) => ProcessProbe::Alive,
     }
 }
@@ -765,11 +776,11 @@ fn wait_for_health(app: &tauri::AppHandle, generation: u64, port: u16, shell_pag
     let deadline = Instant::now() + Duration::from_secs(HEALTH_TIMEOUT_SECS);
 
     loop {
-        if !is_current_generation(app, generation) {
-            // 新一轮启动已接管，本轮立即退役
+        // 代际失效 = 新一轮启动已接管，本轮立即退役
+        let Some(probe) = probe_sidecar(app, generation) else {
             return;
-        }
-        match reap_exited_process(app, generation) {
+        };
+        match probe {
             ProcessProbe::Reap { exited, process } => {
                 // 回收整棵进程树；Windows 同时释放 Job Object 句柄。
                 terminate_sidecar(process);
@@ -830,11 +841,10 @@ fn monitor_sidecar(
     let mut consecutive_failures = 0_u8;
 
     loop {
-        if !is_current_generation(app, generation) {
+        let Some(probe) = probe_sidecar(app, generation) else {
             return;
-        }
-
-        match reap_exited_process(app, generation) {
+        };
+        match probe {
             ProcessProbe::Reap { process, .. } => {
                 // 已退出和状态不明都需释放持有的进程树句柄，避免遗留启动器或子进程。
                 terminate_sidecar(process);
@@ -921,6 +931,15 @@ fn show_recovery_page(app: &tauri::AppHandle, generation: u64, shell_page_url: &
 
 #[cfg(test)]
 mod tests {
+    /// 壳状态页是静态 HTML，无法引用 Rust 常量：用编译期读取钉住事件名与
+    /// 恢复参数字面量的同源（一侧改名未同步即编译失败）。
+    #[test]
+    fn shell_ui_references_startup_event_and_recovery_param() {
+        let shell = include_str!("../shell-ui/index.html");
+        assert!(shell.contains(STARTUP_EVENT));
+        assert!(shell.contains("recovery"));
+    }
+
     use super::*;
 
     #[test]

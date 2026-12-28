@@ -18,6 +18,17 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
+from siku.api.http_help import (
+    HTTP_WRITE_LOCK_TIMEOUT_SECS,
+    GraphRefreshRunner,
+    IndexRunner,
+    IngestHandler,
+    PlanProvider,
+    PurgeOnlyUserRemovalsProbe,
+    PurgeRunner,
+    RemoveRunner,
+    ScanRunner,
+)
 from siku.api.messages import ingest_error_message, map_domain_error
 from siku.api.models import (
     ItemStatus,
@@ -27,9 +38,7 @@ from siku.api.models import (
     LibraryJobItemResponse,
     LibraryJobResponse,
 )
-from siku.graph.refresh import GraphRefreshOutcome
 from siku.ingest import IngestError, IngestReport
-from siku.retrieve.models import IndexReport
 from siku.sync.locking import library_lock_path
 from siku.sync.registry import SyncRegistry
 from siku.sync.removal import ensure_library_writable
@@ -38,12 +47,12 @@ from siku.sync.service import (
     STAGING_ROOT as STAGING_ROOT_SYNC,
 )
 from siku.sync.service import (
-    ScanObserver,
     ScanOpResult,
 )
 from siku.sync.service import (
     discard_staged as _discard_staged,
 )
+from siku.vault_layout import SOURCE_ID_SHORT_LEN
 
 logger = logging.getLogger(__name__)
 
@@ -76,50 +85,12 @@ def stage_upload(filename: str, stream: BinaryIO) -> Path:
             while chunk := stream.read(_STAGE_IO_CHUNK):
                 digest.update(chunk)
                 sink.write(chunk)
-        target = STAGING_ROOT / digest.hexdigest()[:12] / safe_name
+        target = STAGING_ROOT / digest.hexdigest()[:SOURCE_ID_SHORT_LEN] / safe_name
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(scratch, target)
     finally:
         scratch.unlink(missing_ok=True)
     return target
-
-
-IndexRunner = Callable[[bool], IndexReport]
-# 图谱自动维护执行体：返回执行或跳过结果及通知。
-GraphRefreshRunner = Callable[[], GraphRefreshOutcome]
-IngestHandler = Callable[[Path, Path], IngestReport]
-# 扫描执行体签名：(full, 槽外计划或 None, 观察者)。None 时由任务体自行生成计划。
-ScanRunner = Callable[[bool, list[SourcePlan] | None, ScanObserver], None]
-PurgeRunner = Callable[[ScanObserver], int]
-# 清理是否只涉及 user_removed 标记（无模型消减发布已完成，可跳过 embedding 索引同步）
-PurgeOnlyUserRemovalsProbe = Callable[[], bool]
-# 单来源确认移除执行体：返回是否完整收尾（False = 取消或可重试失败）
-RemoveRunner = Callable[[str, ScanObserver], bool]
-# 调度线程的槽外检测提供者
-PlanProvider = Callable[[bool], list[SourcePlan]]
-
-
-@dataclass(frozen=True)
-class _JobTargets:
-    """任务管理器的目标环境；字段总是一起传递，api_key_env 属环境配置。"""
-
-    vault: Path
-    data_dir: Path | None = None
-    registry: SyncRegistry | None = None
-    api_key_env: str = ""
-
-
-@dataclass(frozen=True)
-class _JobRunners:
-    """任务体的可注入执行器；聚合后管理器只持有两个配置对象。"""
-
-    ingest: IngestHandler
-    index: IndexRunner
-    scan: ScanRunner | None = None
-    purge: PurgeRunner | None = None
-    purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None
-    remove: RemoveRunner | None = None
-    graph_refresh: GraphRefreshRunner | None = None
 
 
 class LibraryJobBusyError(RuntimeError):
@@ -164,6 +135,22 @@ class _Job:
     result: _JobResult = field(default_factory=_JobResult)
 
 
+@dataclass(frozen=True)
+class JobSpec:
+    """一种任务种类的声明式描述：start_* 入口只做参数装配，不各自手写启动流程。
+
+    ``runner`` 是任务体（首参 ``_Job``，其余按 ``args`` 传入）；``progress`` 与
+    ``args`` 是每次启动的逐次参数。新增任务种类 = 增加一个 ``_run_*`` 任务体 +
+    一条 start_* 薄入口（或直接以本表参数调用 ``_begin_job``），骨架与收尾不再复制。
+    """
+
+    kind: JobKind
+    runner: Callable[..., None]
+    phase: JobPhase = "ingesting"
+    progress: _JobProgress | None = None
+    args: tuple[object, ...] = ()
+
+
 # ---- 进程内任务管理（单任务槽） ----
 
 
@@ -174,7 +161,7 @@ class LibraryJobManager:
     取得 vault 写锁，冲突抛 ``LibraryJobBusyError``；任务开始时先完成中断的消减发布。
     """
 
-    _LOCK_ACQUIRE_TIMEOUT_SECS: float = 1.0
+    _LOCK_ACQUIRE_TIMEOUT_SECS: float = HTTP_WRITE_LOCK_TIMEOUT_SECS
 
     def __init__(
         self,
@@ -205,7 +192,6 @@ class LibraryJobManager:
         )
         self._lock = threading.Lock()
         self._job: _Job | None = None
-        self._staged: list[Path] = []
         self._cancel = threading.Event()
         # thread_local=False：请求线程取得、任务线程释放。
         self._write_lock = FileLock(
@@ -238,6 +224,7 @@ class LibraryJobManager:
         """启动任务线程；写锁在任务所有写入与发布结束后释放。
 
         恢复步骤与任务体的异常都落到 failed 终态，避免任务槽永久返回 409。
+        （此处不经 ``_fail_job``：manager 锁不可重入，``_wrapped`` 已持锁。）
         """
 
         def _wrapped() -> None:
@@ -265,16 +252,7 @@ class LibraryJobManager:
 
     # -- 公开接口（HTTP 端点调用） --
 
-    def _begin_job(
-        self,
-        *,
-        kind: JobKind,
-        runner: Callable[..., None],
-        phase: JobPhase = "ingesting",
-        progress: _JobProgress | None = None,
-        staged: list[Path] | None = None,
-        args: tuple[object, ...] = (),
-    ) -> LibraryJobResponse:
+    def _begin_job(self, spec: JobSpec) -> LibraryJobResponse:
         """五个 start_* 入口的统一骨架：建任务 → 占槽 → 取写锁 → 落终态前先应答。
 
         锁顺序（manager 锁 → 进程写锁）、事件创建与应答时机与拆分前逐字一致；
@@ -284,25 +262,29 @@ class LibraryJobManager:
             self._raise_if_busy()
             self._acquire_write_lock()
             job = _Job(
-                job_id=uuid4().hex, kind=kind, phase=phase, progress=progress or _JobProgress()
+                job_id=uuid4().hex,
+                kind=spec.kind,
+                phase=spec.phase,
+                progress=spec.progress or _JobProgress(),
             )
             self._job = job
-            self._staged = list(staged) if staged is not None else []
             self._cancel = threading.Event()
             response = self._to_response(job)
-        self._spawn(runner, job, *args)
+        self._spawn(spec.runner, job, *spec.args)
         return response
 
     def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
         return self._begin_job(
-            kind="ingest",
-            runner=self._run_ingest,
-            progress=_JobProgress(total=len(staged_paths)),
-            staged=staged_paths,
+            JobSpec(
+                kind="ingest",
+                runner=self._run_ingest,
+                progress=_JobProgress(total=len(staged_paths)),
+                args=(list(staged_paths),),
+            )
         )
 
     def start_rebuild(self) -> LibraryJobResponse:
-        return self._begin_job(kind="rebuild", runner=self._run_rebuild)
+        return self._begin_job(JobSpec(kind="rebuild", runner=self._run_rebuild))
 
     def start_scan(
         self, *, full: bool = False, plans: list[SourcePlan] | None = None
@@ -315,10 +297,12 @@ class LibraryJobManager:
         if self._runners.scan is None:
             raise RuntimeError("scan runner is not configured")
         return self._begin_job(
-            kind="scan",
-            runner=self._run_scan,
-            phase="scanning",
-            args=(full, plans),
+            JobSpec(
+                kind="scan",
+                runner=self._run_scan,
+                phase="scanning",
+                args=(full, plans),
+            )
         )
 
     def try_start_scan(self, *, full: bool = False, plans: list[SourcePlan] | None = None) -> bool:
@@ -335,18 +319,20 @@ class LibraryJobManager:
         """物理清理全部已标记文档；唯一删除路径，端点层已强制确认标记。"""
         if self._runners.purge is None:
             raise RuntimeError("purge runner is not configured")
-        return self._begin_job(kind="purge", runner=self._run_purge, phase="purging")
+        return self._begin_job(JobSpec(kind="purge", runner=self._run_purge, phase="purging"))
 
     def start_remove(self, source_id: str) -> LibraryJobResponse:
         """单来源确认移除任务；资格由端点层预判，任务体取得写锁后复核。"""
         if self._runners.remove is None:
             raise RuntimeError("remove runner is not configured")
         return self._begin_job(
-            kind="remove",
-            runner=self._run_remove,
-            phase="purging",
-            progress=_JobProgress(total=1),
-            args=(source_id,),
+            JobSpec(
+                kind="remove",
+                runner=self._run_remove,
+                phase="purging",
+                progress=_JobProgress(total=1),
+                args=(source_id,),
+            )
         )
 
     def snapshot(self, job_id: str) -> LibraryJobResponse | None:
@@ -369,7 +355,7 @@ class LibraryJobManager:
     # -- 内部实现 --
 
     def _fail_job(self, job: _Job, message: str) -> None:
-        """任务失败收尾：置 failed 终态、清当前条目并记录错误文案。"""
+        """任务失败收尾单点：置 failed 终态、清当前条目并记录错误文案。"""
         with self._lock:
             job.state = "failed"
             job.progress.current = None
@@ -442,8 +428,7 @@ class LibraryJobManager:
                     item.status in ("created", "updated", "removed") for item in job.items
                 )
             if not has_changes:
-                with self._lock:
-                    job.state = "cancelled" if cancelled else "succeeded"
+                self._set_terminal_state(job, cancelled=cancelled)
                 return
         with self._lock:
             job.phase = "indexing"
@@ -465,8 +450,24 @@ class LibraryJobManager:
             return
         if not rebuild:
             self._refresh_graph_after_index(job, cancelled=cancelled)
+        self._set_terminal_state(job, cancelled=cancelled)
+
+    def _set_terminal_state(self, job: _Job, *, cancelled: bool) -> None:
+        """终态写入的统一出口：cancelled 与 succeeded 二选一。"""
         with self._lock:
             job.state = "cancelled" if cancelled else "succeeded"
+
+    def _finish_after_body(self, job: _Job, *, rebuild: bool = False) -> None:
+        """任务体之后的统一骨架：取消门 → 索引收尾 → 终态。
+
+        取消只停止尚未开始的工作；已入库或已清理的变更仍发布到索引。
+        """
+        if self._cancel.is_set():
+            with self._lock:
+                job.progress.current = None
+            self._finish_with_index(job, rebuild=rebuild, cancelled=True)
+            return
+        self._finish_with_index(job, rebuild=rebuild)
 
     def _refresh_graph_after_index(self, job: _Job, *, cancelled: bool) -> None:
         """索引发布后按开关增量维护图谱。
@@ -528,9 +529,7 @@ class LibraryJobManager:
             job, _JobItem(name=path.name, path=path.name, status="failed", detail=detail)
         )
 
-    def _run_ingest(self, job: _Job) -> None:
-        with self._lock:
-            staged = list(self._staged)
+    def _run_ingest(self, job: _Job, staged: list[Path]) -> None:
         processed = 0
         cancelled = False
         for path in staged:
@@ -556,12 +555,8 @@ class LibraryJobManager:
         if cancelled:
             for path in staged[processed:]:
                 discard_staged(path)
-            with self._lock:
-                job.progress.current = None
-            # 取消后仍发布已入库的变更，避免文档暂时无法检索。
-            self._finish_with_index(job, rebuild=False, cancelled=True)
-            return
-        self._finish_with_index(job, rebuild=False)
+        # 取消后仍发布已入库的变更，避免文档暂时无法检索（骨架统一处理）。
+        self._finish_after_body(job)
 
     def _run_rebuild(self, job: _Job) -> None:
         self._finish_with_index(job, rebuild=True)
@@ -582,13 +577,7 @@ class LibraryJobManager:
             )
             self._fail_job(job, "扫描执行失败：请查看服务日志后重试；已完成的动作保持有效。")
             return
-        if self._cancel.is_set():
-            with self._lock:
-                job.progress.current = None
-            # 取消后仍发布已入库或已清理的变更。
-            self._finish_with_index(job, rebuild=False, cancelled=True)
-            return
-        self._finish_with_index(job, rebuild=False)
+        self._finish_after_body(job)
 
     def _run_purge(self, job: _Job) -> None:
         purge_runner = self._runners.purge
@@ -604,22 +593,14 @@ class LibraryJobManager:
             logger.debug(
                 "library purge job failed: error_class=%s", type(exc).__name__, exc_info=True
             )
-            with self._lock:
-                job.state = "failed"
-                job.progress.current = None
-                job.result.error = "清理执行失败：请查看服务日志后重试；未删除的标记仍保留。"
+            self._fail_job(job, "清理执行失败：请查看服务日志后重试；未删除的标记仍保留。")
             return
         if only_user_removals:
             with self._lock:
                 job.progress.current = None
-                job.state = "cancelled" if self._cancel.is_set() else "succeeded"
+            self._set_terminal_state(job, cancelled=self._cancel.is_set())
             return
-        if self._cancel.is_set():
-            with self._lock:
-                job.progress.current = None
-            self._finish_with_index(job, rebuild=False, cancelled=True)
-            return
-        self._finish_with_index(job, rebuild=False)
+        self._finish_after_body(job)
 
     def _run_remove(self, job: _Job, source_id: str) -> None:
         """移除任务体；索引消减内含在执行体内，收尾不再触发模型相关同步。"""
@@ -651,6 +632,29 @@ class LibraryJobManager:
                 job.result.error = (
                     "移除未完成：受管文件、索引或图谱/Wiki 收尾存在失败；可按同一来源重试。"
                 )
+
+
+@dataclass(frozen=True)
+class _JobTargets:
+    """任务管理器的目标环境；字段总是一起传递，api_key_env 属环境配置。"""
+
+    vault: Path
+    data_dir: Path | None = None
+    registry: SyncRegistry | None = None
+    api_key_env: str = ""
+
+
+@dataclass(frozen=True)
+class _JobRunners:
+    """任务体的可注入执行器；聚合后管理器只持有两个配置对象。"""
+
+    ingest: IngestHandler
+    index: IndexRunner
+    scan: ScanRunner | None = None
+    purge: PurgeRunner | None = None
+    purge_only_user_removals: PurgeOnlyUserRemovalsProbe | None = None
+    remove: RemoveRunner | None = None
+    graph_refresh: GraphRefreshRunner | None = None
 
 
 class _JobObserver:

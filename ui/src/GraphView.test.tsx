@@ -1,5 +1,5 @@
 import { screen } from "@testing-library/react";
-import { render } from "./test-utils";
+import { jsonResponse, mockFetchByRoutes, render } from "./test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import React from "react";
@@ -95,37 +95,6 @@ const neighbors = {
   total_nodes: 10,
   total_edges: 12,
 };
-
-function jsonResponse(payload: unknown, ok = true) {
-  return Promise.resolve({
-    ok,
-    json: () => Promise.resolve(payload),
-  } as Response);
-}
-
-type RouteTable = Record<
-  string,
-  (url: string) => ReturnType<typeof jsonResponse>
->;
-
-function mockFetchByRoutes(routes: RouteTable) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const path = url.replace(/^https?:\/\/[^/]+/, "");
-      const route = routes[path.split("?")[0] ?? ""];
-      if (route === undefined) {
-        throw new Error(`unexpected fetch: ${url}`);
-      }
-      return route(path);
-    },
-  );
-}
 
 afterEach(() => {
   vi.restoreAllMocks();

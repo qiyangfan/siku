@@ -31,6 +31,13 @@ from siku.api.reading import (
     graph_search,
     read_note_detail,
 )
+from siku.api.routes_graph_wiki import (
+    GRAPH_NEIGHBORS_DEFAULT_LIMIT,
+    GRAPH_NEIGHBORS_MAX_DEPTH,
+    GRAPH_NEIGHBORS_MAX_LIMIT,
+    GRAPH_SEARCH_DEFAULT_LIMIT,
+    GRAPH_SEARCH_MAX_LIMIT,
+)
 from siku.graph.errors import GraphArtifactsMissingError, GraphStoreCorruptError
 from siku.graph.providers import DEFAULT_API_KEY_ENV, HttpxLlmProvider
 from siku.ingest import IngestError, ingest_path
@@ -42,10 +49,9 @@ from siku.qa.models import (
     MAX_QUESTION_CHARS,
     MAX_TOP_K,
 )
-from siku.qa.service import AnswerService
+from siku.qa.service import run_ask_entry
 from siku.retrieve.entity_join import DEFAULT_LIMIT, entity_join_search
 from siku.retrieve.errors import (
-    ModelNotAvailableError,
     NoteParseError,
     RetrievalError,
 )
@@ -162,34 +168,24 @@ def tool_ask(
     """单轮有来源问答：证据不足是正常结果（非失败），引用可回跳投影。"""
     request_id = uuid.uuid4().hex
     try:
-        provider = _answer_provider()
-    except ModelNotAvailableError as exc:
-        raise _mapped(exc) from exc
-    try:
-        service = _search_service(data_dir)
-        try:
-            result = AnswerService(service, provider).ask(
-                question, top_k=top_k, candidate_k=candidate_k
-            )
-        finally:
-            service.close()
-    except McpToolError:
-        raise
+        result = run_ask_entry(
+            answer_provider_factory=_answer_provider,
+            search_service_factory=lambda: _search_service(data_dir),
+            close_search_service=True,
+            question=question,
+            top_k=top_k,
+            candidate_k=candidate_k,
+            request_id=request_id,
+            log_scope="ask tool",
+            log=logger,
+        )
     except Exception as exc:
-        # 问答面映射（含检索/校验错误）：沿用 map_ask_error 单一口径
+        # 问答面映射（含检索/校验/通道未配置错误）：沿用 map_ask_error 单一口径
         mapping = map_ask_error(exc, api_key_env=DEFAULT_API_KEY_ENV)
         logger.debug(
             "ask tool failed: request_id=%s error_class=%s", request_id, type(exc).__name__
         )
         raise McpToolError(mapping.code, mapping.message) from exc
-    finally:
-        provider.close()
-    logger.info(
-        "ask tool completed: request_id=%s result_count=%d insufficient_evidence=%s",
-        request_id,
-        result.retrieval.result_count,
-        result.insufficient_evidence,
-    )
     return {
         "request_id": request_id,
         "question": question.strip(),
@@ -242,7 +238,7 @@ def tool_graph_search(
         subgraph = graph_search(data_dir, query=query, limit=limit)
     except (GraphArtifactsMissingError, GraphEntityNotFoundError, GraphStoreCorruptError) as exc:
         raise _read_mapped(exc) from exc
-    return asdict(subgraph)
+    return subgraph.model_dump()
 
 
 def tool_graph_neighbors(
@@ -253,7 +249,7 @@ def tool_graph_neighbors(
         subgraph = graph_neighbors(data_dir, entity_id, limit=limit, depth=depth)
     except (GraphArtifactsMissingError, GraphEntityNotFoundError, GraphStoreCorruptError) as exc:
         raise _read_mapped(exc) from exc
-    return asdict(subgraph)
+    return subgraph.model_dump()
 
 
 def tool_entity_evidence(
@@ -316,7 +312,12 @@ def tool_ingest(source: str, *, vault: Path, data_dir: Path) -> dict[str, Any]:
 
 
 def _call(tool_name: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """统一错误出口：领域错误带 code 返回，意外异常只记录类名。"""
+    """统一错误出口：领域错误带 code 返回，意外异常只记录类名。
+
+    兜底先经错误族表（``_DOMAIN_ERROR_FAMILIES``）映射——工具内手挑的捕获元组只
+    负责 404 等读取面覆盖语义；漏列的新领域错误在这里仍能得到具名码，而不是静默
+    降级为 internal_error。族表未命中才按内部错误处理。
+    """
     request_id = uuid.uuid4().hex
     try:
         result = fn()
@@ -331,7 +332,8 @@ def _call(tool_name: str, fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
             type(exc).__name__,
             exc_info=True,
         )
-        masked = McpToolError("internal_error", "服务内部错误，请重试；技术详情见日志。")
+        mapping = map_domain_error(exc, api_key_env=DEFAULT_API_KEY_ENV, surface="http")
+        masked = McpToolError(mapping.code, mapping.message)
         raise ToolError(str(masked)) from exc
     logger.info("tool %s completed: request_id=%s", tool_name, request_id)
     return result
@@ -403,7 +405,9 @@ def build_server(*, vault: Path, data_dir: Path) -> MCPServer:
     @mcp.tool()
     def graph_search(
         query: Annotated[str, Field(min_length=1, description="实体名称关键词")],
-        limit: Annotated[int, Field(ge=1, le=100, description="返回实体数上限")] = 20,
+        limit: Annotated[
+            int, Field(ge=1, le=GRAPH_SEARCH_MAX_LIMIT, description="返回实体数上限")
+        ] = GRAPH_SEARCH_DEFAULT_LIMIT,
     ) -> dict[str, Any]:
         """在知识图谱中按名称搜索实体，返回实体与集合内关系边。"""
         return _call(
@@ -414,8 +418,12 @@ def build_server(*, vault: Path, data_dir: Path) -> MCPServer:
     @mcp.tool()
     def graph_neighbors(
         entity_id: Annotated[str, Field(min_length=1, description="实体 ID")],
-        limit: Annotated[int, Field(ge=1, le=200, description="节点数上限")] = 50,
-        depth: Annotated[int, Field(ge=1, le=2, description="展开深度")] = 1,
+        limit: Annotated[
+            int, Field(ge=1, le=GRAPH_NEIGHBORS_MAX_LIMIT, description="节点数上限")
+        ] = GRAPH_NEIGHBORS_DEFAULT_LIMIT,
+        depth: Annotated[
+            int, Field(ge=1, le=GRAPH_NEIGHBORS_MAX_DEPTH, description="展开深度")
+        ] = 1,
     ) -> dict[str, Any]:
         """以实体为中心展开有界邻域子图（BFS），用于追溯实体间关系。"""
         return _call(

@@ -69,6 +69,11 @@ class SourceAlreadyRegisteredError(RuntimeError):
     """同一真实路径的来源目录已登记（HTTP 409 source_already_registered）。"""
 
 
+# sync_sources 的 SELECT 语句（列序与 SyncSource.from_row 行映射单点配套；纯字面量，
+# 三个查询共用，不做 f-string 拼接）。
+_SELECT_SOURCES = "SELECT id, path, enabled, created_at, last_scan_at FROM sync_sources"
+
+
 @dataclass(frozen=True)
 class SyncSource:
     id: str
@@ -76,6 +81,17 @@ class SyncSource:
     enabled: bool
     created_at: str
     last_scan_at: str | None
+
+    @classmethod
+    def from_row(cls, row: tuple[Any, ...]) -> SyncSource:
+        """按 SELECT 列序（``_SOURCE_COLUMNS``）从一行构建来源；行映射单点。"""
+        return cls(
+            id=row[0],
+            path=row[1],
+            enabled=bool(row[2]),
+            created_at=row[3],
+            last_scan_at=row[4],
+        )
 
 
 @dataclass(frozen=True)
@@ -168,40 +184,24 @@ class SyncRegistry:
 
     def list_sources(self) -> list[SyncSource]:
         with self._transaction() as connection:
-            rows = connection.execute(
-                "SELECT id, path, enabled, created_at, last_scan_at FROM sync_sources ORDER BY path"
-            ).fetchall()
-        return [
-            SyncSource(
-                id=row[0], path=row[1], enabled=bool(row[2]), created_at=row[3], last_scan_at=row[4]
-            )
-            for row in rows
-        ]
+            rows = connection.execute(_SELECT_SOURCES + " ORDER BY path").fetchall()
+        return [SyncSource.from_row(row) for row in rows]
 
     def get_source(self, source_id: str) -> SyncSource | None:
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT id, path, enabled, created_at, last_scan_at FROM sync_sources WHERE id = ?",
+                _SELECT_SOURCES + " WHERE id = ?",
                 (source_id,),
             ).fetchone()
-        if row is None:
-            return None
-        return SyncSource(
-            id=row[0], path=row[1], enabled=bool(row[2]), created_at=row[3], last_scan_at=row[4]
-        )
+        return SyncSource.from_row(row) if row is not None else None
 
     def find_source_by_path(self, resolved_path: str) -> SyncSource | None:
         with self._transaction() as connection:
             row = connection.execute(
-                "SELECT id, path, enabled, created_at, last_scan_at FROM sync_sources"
-                " WHERE path = ?",
+                _SELECT_SOURCES + " WHERE path = ?",
                 (resolved_path,),
             ).fetchone()
-        if row is None:
-            return None
-        return SyncSource(
-            id=row[0], path=row[1], enabled=bool(row[2]), created_at=row[3], last_scan_at=row[4]
-        )
+        return SyncSource.from_row(row) if row is not None else None
 
     def add_source(self, resolved_path: str, *, enabled: bool = True) -> SyncSource:
         with self._transaction() as connection:

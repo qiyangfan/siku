@@ -1,20 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-  type RefObject,
-} from "react";
-import {
-  IconAffiliate,
-  IconBook,
-  IconDotsVertical,
-  IconFolder,
-  IconMessageCircle,
-  IconNotebook,
-} from "@tabler/icons-react";
+import { useCallback, useEffect, useState } from "react";
 import { useMediaQuery } from "@mantine/hooks";
 import {
   Alert,
@@ -22,99 +6,39 @@ import {
   Button,
   Container,
   Group,
-  Loader,
   Menu,
-  Paper,
   Stack,
   Tabs,
-  Textarea,
 } from "@mantine/core";
+import { checkHealth } from "./api";
 import {
-  askQuestion,
-  checkHealth,
-  getSettings,
-  isApiError,
-  normalizeReadiness,
-  type ApiError,
-  type AskReadiness,
-  type AskResponse,
-  connectionFallback,
-} from "./api";
+  HEALTH_POLL_INTERVAL_MS,
+  SERVICE_STATUS_META,
+  type HealthState,
+} from "./health";
+import {
+  MOBILE_MORE_NAV,
+  MORE_MENU_ICON,
+  NAV_ITEMS,
+  type ViewName,
+} from "./navigation";
 import { BrowseView } from "./BrowseView";
 import { GraphView } from "./GraphView";
 import { LibraryView } from "./LibraryView";
 import { SettingsView } from "./SettingsView";
 import { ThemeToggle } from "./ThemeToggle";
 import { WikiView } from "./WikiView";
-import { describeMissing } from "./readiness-text";
-import {
-  loadQuestionSuggestions,
-  type QuestionSuggestion,
-  type SuggestionState,
-} from "./question-suggestions";
+import { AskPanel } from "./ask-panel";
+import { useAskFlow } from "./use-ask-flow";
 import "./styles.css";
-
-type HealthState = "loading" | "ready" | "offline";
-type AskState = "idle" | "loading" | "success" | "error";
-type ViewName = "ask" | "browse" | "graph" | "wiki" | "library" | "settings";
-
-const NAV_ITEMS: Array<{ name: ViewName; label: string; icon?: ReactNode }> = [
-  {
-    name: "ask",
-    label: "问答",
-    icon: <IconMessageCircle size={22} stroke={1.8} aria-hidden="true" />,
-  },
-  {
-    name: "browse",
-    label: "浏览",
-    icon: <IconBook size={22} stroke={1.8} aria-hidden="true" />,
-  },
-  {
-    name: "graph",
-    label: "图谱",
-    icon: <IconAffiliate size={22} stroke={1.8} aria-hidden="true" />,
-  },
-  {
-    name: "wiki",
-    label: "wiki",
-    icon: <IconNotebook size={22} stroke={1.8} aria-hidden="true" />,
-  },
-  {
-    name: "library",
-    label: "资料库",
-    icon: <IconFolder size={22} stroke={1.8} aria-hidden="true" />,
-  },
-  { name: "settings", label: "设置" },
-];
-
-// 移动端底部栏放前五个同级视图，设置走更多菜单（低频配置入口）
-const MOBILE_MORE_NAV: Array<{ name: ViewName; label: string }> = [
-  { name: "settings", label: "设置" },
-];
 
 function App() {
   const [view, setView] = useState<ViewName>("ask");
   const isMobileViewport = useMediaQuery("(max-width: 40rem)", false, {
     getInitialValueInEffect: false,
   });
-  const [question, setQuestion] = useState("");
   const [health, setHealth] = useState<HealthState>("loading");
-  const [readiness, setReadiness] = useState<AskReadiness | null>(null);
-  const [questionSuggestions, setQuestionSuggestions] = useState<
-    QuestionSuggestion[]
-  >([]);
-  const [suggestionState, setSuggestionState] =
-    useState<SuggestionState>("idle");
-  const [askState, setAskState] = useState<AskState>("idle");
-  const [answer, setAnswer] = useState<AskResponse | null>(null);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [focusRequest, setFocusRequest] = useState(0);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const handledFocusRequestRef = useRef(0);
-  // 问答请求序号；递增可作废在途旧回答。
-  const askSeqRef = useRef(0);
-  // 资料库移除等操作后递增，触发派生缓存重取。
+  // 资料库移除等操作后递增，触发派生缓存重取（就绪状态与建议区共用同一失效信号）。
   const [knowledgeEpoch, setKnowledgeEpoch] = useState(0);
   const handleKnowledgeInvalidated = useCallback(() => {
     setKnowledgeEpoch((epoch) => epoch + 1);
@@ -153,154 +77,31 @@ function App() {
   useEffect(() => {
     const timer = window.setInterval(() => {
       void refreshHealth({ silent: true });
-    }, 10_000);
+    }, HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [refreshHealth]);
 
-  // 问答视图可见时拉取就绪状态；失败置 null，不阻塞提交。
-  const refreshReadiness = useCallback(async () => {
-    try {
-      const settings = await getSettings();
-      setReadiness(normalizeReadiness(settings.ask_readiness));
-    } catch {
-      setReadiness(null);
-    }
-  }, []);
+  // 问答域（表单/就绪/建议/提交）整体下沉；壳只提供健康标记、视图切换与失效信号。
+  const askFlow = useAskFlow({
+    health,
+    view,
+    knowledgeEpoch,
+    markHealth: useCallback(
+      (mark: "ready" | "offline") => {
+        void refreshHealth({ mark });
+      },
+      [refreshHealth],
+    ),
+    goToAsk: useCallback(() => setView("ask"), []),
+  });
 
-  useEffect(() => {
-    if (view === "ask") {
-      void Promise.resolve().then(refreshReadiness);
-    }
-  }, [view, refreshReadiness, knowledgeEpoch]);
-
-  // 建议区复位走渲染期派生：view/health 变化时立即复位，effect 只负责取数。
-  const suggestionKey = `${view}:${health}`;
-  const [suggestionKeyState, setSuggestionKeyState] = useState(suggestionKey);
-  if (suggestionKeyState !== suggestionKey) {
-    setSuggestionKeyState(suggestionKey);
-    setQuestionSuggestions([]);
-    setSuggestionState(
-      view === "ask" && health === "ready" ? "loading" : "idle",
-    );
-  }
-
-  useEffect(() => {
-    if (view !== "ask" || health !== "ready") {
-      return;
-    }
-    let current = true;
-    void loadQuestionSuggestions(() => current)
-      .then((loaded) => {
-        if (loaded !== null) {
-          setQuestionSuggestions(loaded.suggestions);
-          setSuggestionState(loaded.state);
-        }
-      })
-      .catch(() => {
-        if (current) {
-          setQuestionSuggestions([]);
-          setSuggestionState("unavailable");
-        }
-      });
-    return () => {
-      current = false;
-    };
-  }, [health, view]);
-
-  useEffect(() => {
-    if (view === "ask" && focusRequest !== handledFocusRequestRef.current) {
-      handledFocusRequestRef.current = focusRequest;
-      inputRef.current?.focus();
-    }
-  }, [focusRequest, view]);
-
-  const prefillQuestion = useCallback((nextQuestion: string) => {
-    setQuestion(nextQuestion);
-    // 预填新问题先清旧答案；递增序号作废在途回答。
-    askSeqRef.current += 1;
-    setAnswer(null);
-    setAskState("idle");
-    setError(null);
-    setLocalError(null);
-    setView("ask");
-    setFocusRequest((request) => request + 1);
-  }, []);
-
-  const askEntity = useCallback(
-    (name: string) => prefillQuestion(`请介绍「${name}」。`),
-    [prefillQuestion],
-  );
-
-  // 未就绪门控：置灰提交 + 引导卡片；readiness 为 null（加载中/获取失败）不阻塞
-  const askBlocked = readiness !== null && !readiness.ready;
   const moreView = MOBILE_MORE_NAV.some((item) => item.name === view);
   // 移动端可见集 = 全量导航去掉 ⋮ 菜单项。
   const mobileNavItems = NAV_ITEMS.filter(
     (item) => !MOBILE_MORE_NAV.some((more) => more.name === item.name),
   );
   const visibleNavItems = isMobileViewport ? mobileNavItems : NAV_ITEMS;
-  const serviceStatus =
-    health === "ready"
-      ? "服务正常"
-      : health === "offline"
-        ? "服务未连接"
-        : "检查服务中";
-  const serviceStatusColor =
-    health === "ready" ? "green" : health === "offline" ? "red" : "gray";
-
-  const submit = async () => {
-    // 置灰之外的第二道校验：拦截 Enter 键等绕过按钮的提交路径
-    if (askBlocked) {
-      return;
-    }
-    const normalized = question.trim();
-    if (!normalized) {
-      setLocalError("请输入问题后再提交。");
-      inputRef.current?.focus();
-      return;
-    }
-    setLocalError(null);
-    setError(null);
-    setAnswer(null);
-    setAskState("loading");
-    const seq = ++askSeqRef.current;
-    try {
-      const response = await askQuestion(normalized);
-      if (seq !== askSeqRef.current) {
-        return;
-      }
-      setAnswer(response);
-      setAskState("success");
-      void refreshHealth({ mark: "ready" });
-    } catch (caught: unknown) {
-      if (seq !== askSeqRef.current) {
-        return;
-      }
-      if (!isApiError(caught) || caught.code === "connection_error") {
-        void refreshHealth({ mark: "offline" });
-      }
-      setError(
-        isApiError(caught)
-          ? caught
-          : {
-              code: "connection_error",
-              message: connectionFallback(caught),
-            },
-      );
-      setAskState("error");
-    }
-  };
-
-  const onQuestionKeyDown = (
-    event: React.KeyboardEvent<HTMLTextAreaElement>,
-  ) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      if (askState !== "loading") {
-        void submit();
-      }
-    }
-  };
+  const serviceStatus = SERVICE_STATUS_META[health];
 
   return (
     <main className="app-shell" data-view={view}>
@@ -322,11 +123,11 @@ function App() {
               <ThemeToggle />
               <Badge
                 className="service-status"
-                color={serviceStatusColor}
+                color={serviceStatus.color}
                 variant="light"
                 aria-live="polite"
               >
-                {serviceStatus}
+                {serviceStatus.label}
               </Badge>
               <div className="mobile-more-menu">
                 <Menu position="bottom-end" offset={8} withinPortal>
@@ -339,11 +140,7 @@ function App() {
                       aria-current={moreView ? "page" : undefined}
                       data-active={moreView || undefined}
                     >
-                      <IconDotsVertical
-                        size={20}
-                        stroke={1.8}
-                        aria-hidden="true"
-                      />
+                      {MORE_MENU_ICON}
                     </Button>
                   </Menu.Target>
                   <Menu.Dropdown
@@ -423,9 +220,10 @@ function App() {
           <Tabs.Panel value="settings" className="view-panel">
             {view === "settings" && (
               <SettingsView
-                onSaved={(settings) =>
-                  setReadiness(normalizeReadiness(settings.ask_readiness))
-                }
+                onSaved={(settings) => {
+                  // 设置保存是就绪状态的第二写入口：保存回执即时反映到问答门控。
+                  askFlow.applySavedReadiness(settings);
+                }}
               />
             )}
           </Tabs.Panel>
@@ -445,7 +243,7 @@ function App() {
           <Tabs.Panel value="graph" className="view-panel">
             {view === "graph" && (
               <GraphView
-                onAskEntity={askEntity}
+                onAskEntity={askFlow.askEntity}
                 onGoToSettings={() => setView("settings")}
               />
             )}
@@ -461,300 +259,27 @@ function App() {
             {view === "ask" && (
               <AskPanel
                 health={health}
-                question={question}
-                setQuestion={setQuestion}
-                inputRef={inputRef}
-                localError={localError}
-                askState={askState}
-                askBlocked={askBlocked}
-                readiness={readiness}
-                suggestionState={suggestionState}
-                questionSuggestions={questionSuggestions}
-                prefillQuestion={prefillQuestion}
-                onQuestionKeyDown={onQuestionKeyDown}
-                submit={submit}
+                question={askFlow.question}
+                setQuestion={askFlow.setQuestion}
+                inputRef={askFlow.inputRef}
+                localError={askFlow.localError}
+                askState={askFlow.askState}
+                askBlocked={askFlow.askBlocked}
+                readiness={askFlow.readiness}
+                suggestionState={askFlow.suggestionState}
+                questionSuggestions={askFlow.suggestions}
+                prefillQuestion={askFlow.prefillQuestion}
+                onQuestionKeyDown={askFlow.onQuestionKeyDown}
+                submit={askFlow.submit}
                 onGoToSettings={() => setView("settings")}
-                error={error}
-                answer={answer}
+                error={askFlow.error}
+                answer={askFlow.answer}
               />
             )}
           </Tabs.Panel>
         </Tabs>
       </Container>
     </main>
-  );
-}
-
-// 问答视图面板：表单、推荐问题、就绪引导与回答展示；状态全部由 App 持有。
-function AskPanel({
-  health,
-  question,
-  setQuestion,
-  inputRef,
-  localError,
-  askState,
-  askBlocked,
-  readiness,
-  suggestionState,
-  questionSuggestions,
-  prefillQuestion,
-  onQuestionKeyDown,
-  submit,
-  onGoToSettings,
-  error,
-  answer,
-}: {
-  health: HealthState;
-  question: string;
-  setQuestion: (next: string) => void;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
-  localError: string | null;
-  askState: AskState;
-  askBlocked: boolean;
-  readiness: AskReadiness | null;
-  suggestionState: SuggestionState;
-  questionSuggestions: QuestionSuggestion[];
-  prefillQuestion: (nextQuestion: string) => void;
-  onQuestionKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
-  submit: () => Promise<void>;
-  onGoToSettings: () => void;
-  error: ApiError | null;
-  answer: AskResponse | null;
-}) {
-  return (
-    <Stack gap={0}>
-      <Paper
-        component="form"
-        className="question-card"
-        withBorder
-        shadow="xs"
-        radius="md"
-        p="lg"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (askState !== "loading") void submit();
-        }}
-      >
-        <Textarea
-          label="你的问题"
-          ref={inputRef}
-          id="question"
-          value={question}
-          onChange={(event) => setQuestion(event.target.value)}
-          onKeyDown={onQuestionKeyDown}
-          placeholder="输入你想了解的内容"
-          rows={4}
-          className="question-input"
-          aria-describedby={
-            localError ? "question-hint question-error" : "question-hint"
-          }
-          aria-invalid={localError !== null}
-        />
-        {health === "ready" && (
-          <QuestionSuggestions
-            state={suggestionState}
-            suggestions={questionSuggestions}
-            onSelect={prefillQuestion}
-          />
-        )}
-        <Group
-          className="question-footer"
-          justify="space-between"
-          align="center"
-          wrap="wrap"
-        >
-          <p id="question-hint" className="hint">
-            {askBlocked
-              ? "配置模型端点后即可提问"
-              : "Enter 提交 · Shift + Enter 换行"}
-          </p>
-          <Button
-            type="submit"
-            loading={askState === "loading"}
-            disabled={askBlocked}
-          >
-            {askState === "loading" ? "检索与回答中…" : "提交问题"}
-          </Button>
-        </Group>
-        {localError && (
-          <Alert id="question-error" color="red" role="alert" title="无法提交">
-            {localError}
-          </Alert>
-        )}
-      </Paper>
-
-      {askBlocked && readiness && (
-        <Alert
-          className="status-card status-warning"
-          color="yellow"
-          role="status"
-          title="问答尚未就绪——模型端点未配置"
-        >
-          <div>
-            <p>
-              {describeMissing(readiness.missing)}
-              配置保存后免重启生效，回到本页即可提交问题。
-            </p>
-          </div>
-          <Button
-            type="button"
-            className="button-secondary"
-            variant="default"
-            onClick={onGoToSettings}
-          >
-            去设置
-          </Button>
-        </Alert>
-      )}
-
-      {askState === "loading" && (
-        <Alert
-          className="answer-card loading-card"
-          role="status"
-          aria-live="polite"
-          title="正在从本地知识库寻找依据"
-          icon={<Loader size="sm" aria-hidden="true" />}
-        >
-          <p>回答只会基于本次检索到的片段。</p>
-        </Alert>
-      )}
-
-      {askState === "error" && error && (
-        <Alert
-          className="status-card status-error"
-          color="red"
-          role="alert"
-          title={error.code}
-        >
-          <strong>{error.message}</strong>
-          <Button
-            type="button"
-            className="button-secondary"
-            variant="default"
-            onClick={() => void submit()}
-          >
-            重试问答
-          </Button>
-        </Alert>
-      )}
-
-      {askState === "success" && answer && (
-        <Paper
-          component="article"
-          withBorder
-          shadow="xs"
-          radius="md"
-          p="xl"
-          className="answer-card"
-          aria-labelledby="answer-title"
-        >
-          <div className="answer-heading">
-            <div>
-              <p className="eyebrow">ANSWER</p>
-              <h2 id="answer-title">
-                {answer.insufficient_evidence ? "证据不足" : "回答"}
-              </h2>
-            </div>
-            <span className="result-count">
-              {answer.retrieval.result_count} 条检索片段
-            </span>
-          </div>
-          <p
-            className={
-              answer.insufficient_evidence
-                ? "answer-text answer-muted"
-                : "answer-text"
-            }
-          >
-            {answer.answer}
-          </p>
-          {!answer.insufficient_evidence && answer.citations.length > 0 && (
-            <section className="sources" aria-labelledby="sources-title">
-              <div className="sources-heading">
-                <h3 id="sources-title">来源依据</h3>
-                <span>{answer.citations.length} 条引用</span>
-              </div>
-              <div className="citation-list">
-                {answer.citations.map((citation) => (
-                  <details key={citation.citation_id} className="citation">
-                    <summary>
-                      <span className="citation-id">
-                        {citation.citation_id}
-                      </span>
-                      <span className="citation-source">
-                        {citation.source_name}
-                      </span>
-                      <span className="citation-anchor">{citation.anchor}</span>
-                    </summary>
-                    <div className="citation-body">
-                      <p className="citation-path">{citation.note_path}</p>
-                      <p>{citation.text}</p>
-                    </div>
-                  </details>
-                ))}
-              </div>
-            </section>
-          )}
-          <footer className="answer-meta">
-            <span>模型：{answer.model}</span>
-            <span className="request-id" title={answer.request_id}>
-              request_id：{answer.request_id}
-            </span>
-          </footer>
-        </Paper>
-      )}
-    </Stack>
-  );
-}
-
-// 提问建议区：加载/推荐/空/不可得四态；推荐点击交由上层预填并切回问答。
-function QuestionSuggestions({
-  state,
-  suggestions,
-  onSelect,
-}: {
-  state: SuggestionState;
-  suggestions: QuestionSuggestion[];
-  onSelect: (nextQuestion: string) => void;
-}) {
-  return (
-    <section className="question-suggestions" aria-label="基于内容的提问建议">
-      <p className="question-suggestions-title">来自你的知识库</p>
-      {(state === "idle" || state === "loading") && (
-        <Group
-          className="suggestions-loading"
-          role="status"
-          aria-live="polite"
-          gap="xs"
-        >
-          <Loader size="xs" />
-          <span className="hint">正在读取推荐问题…</span>
-        </Group>
-      )}
-      {state === "ready" && (
-        <div className="question-suggestion-list">
-          {suggestions.map((suggestion) => (
-            <Button
-              key={suggestion.question}
-              type="button"
-              variant="default"
-              className="question-suggestion"
-              aria-label={suggestion.question}
-              title={suggestion.question}
-              onClick={() => onSelect(suggestion.question)}
-            >
-              {suggestion.label}
-            </Button>
-          ))}
-        </div>
-      )}
-      {state === "empty" && (
-        <p className="hint">导入资料或生成 wiki 后，会根据已有内容推荐问题。</p>
-      )}
-      {state === "unavailable" && (
-        <p className="hint">暂时无法读取推荐内容，你仍可以直接输入问题。</p>
-      )}
-    </section>
   );
 }
 

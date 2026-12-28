@@ -16,12 +16,11 @@ import {
   type LibraryIngestStatus,
   type LibraryJob,
   type LibraryJobItemStatus,
+  type LibraryJobKind,
   type LibrarySource,
   type LibrarySyncSource,
 } from "./api";
 import { formatDateTime } from "./datetime";
-
-type LibraryJobKind = "ingest" | "rebuild" | "scan" | "purge" | "remove";
 
 // 各任务类型进行中文案（ingest/scan/purge 带计数，rebuild/remove 无计数）
 const JOB_KIND_RUNNING_TEXT: Record<LibraryJobKind, string> = {

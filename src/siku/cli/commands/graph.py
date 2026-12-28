@@ -81,6 +81,8 @@ def graph(
             )
             if result.empty_corpus:
                 # 空语料时零社区、无 LLM 调用，缺 key 也能生成空总目。
+                # 该顺带生成是 CLI 面行为（HTTP 面只返回 empty_corpus 字段），分叉见
+                # graph-wiki spec「空语料的两面行为」Scenario。
                 summarizer = CommunitySummarizer(provider=build_llm_provider(llm))
                 generate_wiki(data_dir, summarizer)
     except (GraphError, RetrievalError) as exc:

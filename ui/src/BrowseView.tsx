@@ -1,8 +1,9 @@
 import { Alert, Button, Group, Paper, Stack } from "@mantine/core";
 import { useCallback, useEffect, useState } from "react";
 import { connectionFallback, getNote, getNotes, type NotesPage } from "./api";
-import { handleMarkdownClick, renderMarkdown } from "./markdown";
 import { LoadingLine, RetryCard } from "./async-gate";
+import { DetailBackButton, DetailEmptyHint, MarkdownBody } from "./detail-pane";
+import { listItemClass } from "./use-detail-resource";
 import { useSequencedAsync } from "./use-sequenced-async";
 import { useDetailResource } from "./use-detail-resource";
 
@@ -14,6 +15,7 @@ export function BrowseView() {
   const pageSeq = useSequencedAsync();
   const noteResource = useDetailResource(getNote, connectionFallback);
   const selected = noteResource.selected;
+  const detailOpen = noteResource.open;
   const detailError = noteResource.error;
   const loadingDetail = noteResource.loading;
 
@@ -60,7 +62,6 @@ export function BrowseView() {
   const totalPages = Math.max(Math.ceil(page.total / page.page_size), 1);
   const emptyLibrary = page.total === 0;
   const emptyPage = !emptyLibrary && page.notes.length === 0;
-  const detailOpen = loadingDetail || selected !== null || detailError !== null;
 
   return (
     <Stack
@@ -115,14 +116,15 @@ export function BrowseView() {
                   <li key={note.source_id}>
                     <Button
                       type="button"
-                      className={
-                        selected?.source_id === note.source_id
-                          ? "browse-item browse-item-active"
-                          : "browse-item"
-                      }
+                      className={listItemClass(
+                        "browse-item",
+                        selected?.source_id === note.source_id,
+                      )}
                       variant="subtle"
                       title={note.note_path}
-                      onClick={() => void noteResource.open(note.source_id)}
+                      onClick={() =>
+                        void noteResource.openDetail(note.source_id)
+                      }
                     >
                       <span className="browse-item-name">
                         {note.source_name}
@@ -164,15 +166,7 @@ export function BrowseView() {
           </div>
 
           <div className="browse-pane browse-detail-pane">
-            <Button
-              type="button"
-              variant="subtle"
-              className="mobile-back"
-              aria-label="返回笔记列表"
-              onClick={returnToNoteList}
-            >
-              ← 返回笔记列表
-            </Button>
+            <DetailBackButton label="返回笔记列表" onClick={returnToNoteList} />
             {loadingDetail && <LoadingLine label="正在加载笔记…" />}
             {detailError !== null && (
               <Alert
@@ -212,29 +206,13 @@ export function BrowseView() {
                     </p>
                   )}
                 </header>
-                {/* 点击委托给内容中的链接；键盘 Enter 同样触发 click 冒泡，容器本身不可交互 */}
-                {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-                <div
-                  className="markdown-body"
-                  onClick={handleMarkdownClick}
-                  // 内容经 renderMarkdown（DOMPurify 清洗）产出安全只读 HTML，
-                  // 链接导航经 handleMarkdownClick 拦截（只读视图不跳转）
-                  // eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml -- 上游 DOMPurify 已清洗
-                  dangerouslySetInnerHTML={{
-                    __html: renderMarkdown(selected.content),
-                  }}
-                />
+                <MarkdownBody content={selected.content} />
               </Paper>
             )}
             {!loadingDetail && selected === null && detailError === null && (
-              <Alert
-                className="library-empty"
-                color="gray"
-                role="note"
-                title="从左侧选择一篇笔记"
-              >
+              <DetailEmptyHint title="从左侧选择一篇笔记">
                 <p>笔记由摄取管线从原件投影生成，此处只读展示，不可编辑。</p>
-              </Alert>
+              </DetailEmptyHint>
             )}
           </div>
         </div>

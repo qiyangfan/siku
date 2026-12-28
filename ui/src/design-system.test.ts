@@ -197,6 +197,85 @@ function contrastRatio(foreground: string, background: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
+/**
+ * 壳页（shell-ui/index.html）是静态 HTML，无法 import theme.ts，其颜色按约定
+ * 手工镜像两态 token。本组断言把「手工副本」钉在同源上：任一侧改值未同步即红。
+ */
+function cssDeclarations(
+  source: string,
+  selector: string,
+): Record<string, string> {
+  const start = source.indexOf(selector);
+  if (start === -1) {
+    throw new Error(`missing selector ${selector}`);
+  }
+  const open = source.indexOf("{", start);
+  const close = source.indexOf("}", open);
+  const block = source.slice(open + 1, close);
+  const declarations: Record<string, string> = {};
+  for (const [, name = "", value = ""] of block.matchAll(
+    /\s*([\w-]+)\s*:\s*([^;]+);/g,
+  )) {
+    declarations[name] = value.trim();
+  }
+  return declarations;
+}
+
+function themeColorMeta(source: string, scheme: "light" | "dark"): string {
+  const match = source.match(
+    new RegExp(
+      `<meta\\s+name="theme-color"\\s+content="([^"]+)"\\s+media="\\(prefers-color-scheme: ${scheme}\\)"`,
+    ),
+  );
+  if (match === null) {
+    throw new Error(`missing theme-color meta for ${scheme}`);
+  }
+  return match[1] ?? "";
+}
+
+describe("壳页颜色与主题 token 同源", () => {
+  const resolved = cssVariablesResolver(theme as MantineTheme);
+  // 两份 HTML 镜像的颜色 token 全集（白名单式：新增镜像 token 须同步入列）。
+  const mirroredTokens = [
+    "--color-ink",
+    "--color-ink-soft",
+    "--color-canvas",
+    "--color-surface",
+    "--color-border",
+    "--color-border-strong",
+    "--color-accent",
+    "--color-danger",
+  ] as const;
+
+  it("壳页亮色块与 resolver light 取值逐项一致", () => {
+    const shell = cssDeclarations(shellHtml, ":root {");
+    for (const name of mirroredTokens) {
+      expect(shell[name]).toBe(tokenValue(resolved.light, name));
+    }
+  });
+
+  it("壳页暗色块与 resolver dark 取值逐项一致", () => {
+    const shell = cssDeclarations(
+      shellHtml,
+      ':root[data-mantine-color-scheme="dark"] {',
+    );
+    for (const name of mirroredTokens) {
+      expect(shell[name]).toBe(tokenValue(resolved.dark, name));
+    }
+  });
+
+  it("两份 HTML 的 theme-color meta 与各自画布色一致", () => {
+    for (const source of [appHtml, shellHtml]) {
+      expect(themeColorMeta(source, "light")).toBe(
+        tokenValue(resolved.light, "--color-canvas"),
+      );
+      expect(themeColorMeta(source, "dark")).toBe(
+        tokenValue(resolved.dark, "--color-canvas"),
+      );
+    }
+  });
+});
+
 describe("主题两态取值分流", () => {
   const resolved = cssVariablesResolver(theme as MantineTheme);
 

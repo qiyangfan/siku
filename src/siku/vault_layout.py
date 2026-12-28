@@ -9,6 +9,9 @@
 - ``source_id`` 为十六进制串，跨长度兼容（8~64 位）。
 
 子目录名常量以本模块为唯一来源，消费方一律引用常量，不得散落字面量。
+本模块落位 ``siku`` 根层（不依赖任何其他内核模块）：ingest/retrieve 的
+import-linter 契约禁止它们依赖 ``siku.sync``，布局常量必须放在所有内核模块
+都可引用的底层位置，否则「唯一来源」会被迫生出字面量副本。
 """
 
 from __future__ import annotations
@@ -22,12 +25,15 @@ NOTES_DIR_NAME = "notes"
 # superseded 文档移入此目录后不再进入索引。
 QUARANTINE_DIR_NAME = "superseded"
 
+# source_id 短哈希长度：文档路径哈希与暂存/上传路径共用的截断位数。
+SOURCE_ID_SHORT_LEN = 12
+
 # 附件/投影文件名中嵌入的 source_id 后缀（ingest pipeline _artifact_stem 约定）
 _SOURCE_ID_SUFFIX = re.compile(r"--([0-9a-f]{8,64})$")
 
 
 def source_id_of_artifact(artifact_path: Path) -> str | None:
-    """从附件/投影文件名中解析嵌入的 source_id；非管线命名返回 None。"""
+    """从附件/投影文件名解析嵌入的 source_id；非管线命名返回 None。"""
     match = _SOURCE_ID_SUFFIX.search(artifact_path.stem)
     return match.group(1) if match else None
 

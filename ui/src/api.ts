@@ -3,6 +3,22 @@ export type ApiError = {
   message: string;
 };
 
+/** 后端稳定错误码与前端合成码的单点字面量；消费方禁止裸字符串比对。 */
+export const ApiErrorCode = {
+  /** 前端合成码：网络层失败（非后端响应） */
+  connectionError: "connection_error",
+  /** 后端兜底码：未映射的 HTTP 错误 */
+  httpError: "http_error",
+  /** 读取面 404：图谱产物缺失 */
+  graphMissing: "graph_missing",
+  /** 构建面 409：wiki 生成前置校验发现图谱产物缺失 */
+  graphArtifactsMissing: "graph_artifacts_missing",
+  /** 读取面 404：wiki 尚未生成 */
+  wikiMissing: "wiki_missing",
+  /** 设置面 503：配置文件对模型供给无效 */
+  invalidConfigFile: "invalid_config_file",
+} as const;
+
 export function isApiError(error: unknown): error is ApiError {
   return (
     typeof error === "object" &&
@@ -195,7 +211,7 @@ type LibraryJobItem = {
   detail: string | null;
 };
 
-type LibraryJobKind = "ingest" | "rebuild" | "scan" | "purge" | "remove";
+export type LibraryJobKind = "ingest" | "rebuild" | "scan" | "purge" | "remove";
 
 type LibraryJobState = "running" | "succeeded" | "failed" | "cancelled";
 
@@ -327,6 +343,28 @@ export type WikiEntryDetail = {
   generated_at: string;
 };
 
+/** 全部请求函数共用的 fetch + 错误归一中间层；禁止各函数重复 fetch/parse 模板。 */
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  return parseResponse<T>(await fetch(path, init));
+}
+
+/** JSON 请求形态：payload 缺省时不带 Content-Type 与 body（与既有契约一致）。 */
+function jsonRequest<T>(
+  path: string,
+  method: "POST" | "PUT" | "DELETE",
+  payload?: unknown,
+): Promise<T> {
+  const init: RequestInit =
+    payload === undefined
+      ? { method }
+      : {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        };
+  return request<T>(path, init);
+}
+
 async function parseResponse<T>(response: Response): Promise<T> {
   // 非 JSON 响应体（代理 502 HTML 等）不得让语法错误冒泡成「无法连接」：
   // 解析失败时按错误状态回退稳定错误体
@@ -342,7 +380,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
     throw new ApiHttpError(
       "code" in error && typeof error.code === "string"
         ? error.code
-        : "http_error",
+        : ApiErrorCode.httpError,
       "message" in error && typeof error.message === "string"
         ? error.message
         : "请求失败，请稍后重试。",
@@ -360,54 +398,40 @@ export async function checkHealth(): Promise<HealthResponse> {
     HEALTH_REQUEST_TIMEOUT_MS,
   );
   try {
-    return await parseResponse<HealthResponse>(
-      await fetch("/api/health", { signal: controller.signal }),
-    );
+    return await request<HealthResponse>("/api/health", {
+      signal: controller.signal,
+    });
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
 export async function askQuestion(question: string): Promise<AskResponse> {
-  return parseResponse<AskResponse>(
-    await fetch("/api/ask", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question }),
-    }),
-  );
+  return jsonRequest<AskResponse>("/api/ask", "POST", { question });
 }
 
 export async function getSettings(): Promise<SettingsResponse> {
-  return parseResponse<SettingsResponse>(await fetch("/api/settings"));
+  return request<SettingsResponse>("/api/settings");
 }
 
 export async function updateSettings(
   update: SettingsUpdatePayload,
 ): Promise<SettingsWriteResponse> {
-  return parseResponse<SettingsWriteResponse>(
-    await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(update),
-    }),
-  );
+  return jsonRequest<SettingsWriteResponse>("/api/settings", "PUT", update);
 }
 
 export async function testChannel(
   payload: SettingsTestPayload,
 ): Promise<SettingsTestResponse> {
-  return parseResponse<SettingsTestResponse>(
-    await fetch("/api/settings/test", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
+  return jsonRequest<SettingsTestResponse>(
+    "/api/settings/test",
+    "POST",
+    payload,
   );
 }
 
 export async function getLibrary(): Promise<LibraryResponse> {
-  return parseResponse<LibraryResponse>(await fetch("/api/library"));
+  return request<LibraryResponse>("/api/library");
 }
 
 export async function ingestFiles(files: File[]): Promise<LibraryJob> {
@@ -415,83 +439,62 @@ export async function ingestFiles(files: File[]): Promise<LibraryJob> {
   for (const file of files) {
     body.append("files", file, file.name);
   }
-  return parseResponse<LibraryJob>(
-    await fetch("/api/library/ingest", { method: "POST", body }),
-  );
+  return request<LibraryJob>("/api/library/ingest", { method: "POST", body });
 }
 
 export async function getLibraryJob(jobId: string): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch(`/api/library/jobs/${encodeURIComponent(jobId)}`),
-  );
+  return request<LibraryJob>(`/api/library/jobs/${encodeURIComponent(jobId)}`);
 }
 
 export async function cancelLibraryJob(jobId: string): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch(`/api/library/jobs/${encodeURIComponent(jobId)}/cancel`, {
-      method: "POST",
-    }),
+  return request<LibraryJob>(
+    `/api/library/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
   );
 }
 
 export async function rebuildIndex(): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch("/api/library/rebuild", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: true }),
-    }),
-  );
+  return jsonRequest<LibraryJob>("/api/library/rebuild", "POST", {
+    confirm: true,
+  });
 }
 
 export async function getLibrarySources(): Promise<LibrarySyncSources> {
-  return parseResponse<LibrarySyncSources>(await fetch("/api/library/sources"));
+  return request<LibrarySyncSources>("/api/library/sources");
 }
 
 export async function addLibrarySource(
   path: string,
   enabled: boolean,
 ): Promise<LibrarySyncSource> {
-  return parseResponse<LibrarySyncSource>(
-    await fetch("/api/library/sources", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path, enabled }),
-    }),
-  );
+  return jsonRequest<LibrarySyncSource>("/api/library/sources", "POST", {
+    path,
+    enabled,
+  });
 }
 
 export async function setLibrarySourceEnabled(
   sourceId: string,
   enabled: boolean,
 ): Promise<LibrarySyncSource> {
-  return parseResponse<LibrarySyncSource>(
-    await fetch(`/api/library/sources/${encodeURIComponent(sourceId)}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
-    }),
+  return jsonRequest<LibrarySyncSource>(
+    `/api/library/sources/${encodeURIComponent(sourceId)}`,
+    "PUT",
+    { enabled },
   );
 }
 
 export async function removeLibrarySource(
   sourceId: string,
 ): Promise<{ removed: boolean }> {
-  return parseResponse<{ removed: boolean }>(
-    await fetch(`/api/library/sources/${encodeURIComponent(sourceId)}`, {
-      method: "DELETE",
-    }),
+  return request<{ removed: boolean }>(
+    `/api/library/sources/${encodeURIComponent(sourceId)}`,
+    { method: "DELETE" },
   );
 }
 
 export async function scanLibrarySources(full: boolean): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch("/api/library/scan", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ full }),
-    }),
-  );
+  return jsonRequest<LibraryJob>("/api/library/scan", "POST", { full });
 }
 
 export type LibraryScanSettings = {
@@ -506,44 +509,33 @@ export type LibraryScanSettingsUpdate = {
 };
 
 export async function getScanSettings(): Promise<LibraryScanSettings> {
-  return parseResponse<LibraryScanSettings>(
-    await fetch("/api/library/scan-settings"),
-  );
+  return request<LibraryScanSettings>("/api/library/scan-settings");
 }
 
 export async function updateScanSettings(
   update: LibraryScanSettingsUpdate,
 ): Promise<LibraryScanSettings> {
-  return parseResponse<LibraryScanSettings>(
-    await fetch("/api/library/scan-settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(update),
-    }),
+  return jsonRequest<LibraryScanSettings>(
+    "/api/library/scan-settings",
+    "PUT",
+    update,
   );
 }
 
 export async function purgeLibrary(): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch("/api/library/purge", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: true }),
-    }),
-  );
+  return jsonRequest<LibraryJob>("/api/library/purge", "POST", {
+    confirm: true,
+  });
 }
 
 // 单来源确认移除：服务端先行资格判定，进度沿既有 LibraryJobs 契约轮询
 export async function removeLibraryDocument(
   sourceId: string,
 ): Promise<LibraryJob> {
-  return parseResponse<LibraryJob>(
-    await fetch("/api/library/remove", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source_id: sourceId, confirm: true }),
-    }),
-  );
+  return jsonRequest<LibraryJob>("/api/library/remove", "POST", {
+    source_id: sourceId,
+    confirm: true,
+  });
 }
 
 export async function getNotes(
@@ -554,36 +546,25 @@ export async function getNotes(
     page: String(page),
     page_size: String(pageSize),
   });
-  return parseResponse<NotesPage>(
-    await fetch(`/api/notes?${params.toString()}`),
-  );
+  return request<NotesPage>(`/api/notes?${params.toString()}`);
 }
 
 export async function getNote(sourceId: string): Promise<NoteDetail> {
-  return parseResponse<NoteDetail>(
-    await fetch(`/api/notes/${encodeURIComponent(sourceId)}`),
-  );
+  return request<NoteDetail>(`/api/notes/${encodeURIComponent(sourceId)}`);
 }
 
 export async function getGraphStats(): Promise<GraphStats> {
-  return parseResponse<GraphStats>(await fetch("/api/graph/stats"));
+  return request<GraphStats>("/api/graph/stats");
 }
 
 // 走服务端默认幂等缓存路径（等价 `siku graph` 默认行为），不暴露 rebuild/目录覆写
 export async function buildGraph(): Promise<GraphBuildResponse> {
-  return parseResponse<GraphBuildResponse>(
-    await fetch("/api/graph", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }),
-  );
+  return jsonRequest<GraphBuildResponse>("/api/graph", "POST", {});
 }
 
 export async function getGraphOverview(limit: number): Promise<GraphSubgraph> {
-  return parseResponse<GraphSubgraph>(
-    await fetch(`/api/graph/overview?limit=${limit}`),
-  );
+  const params = new URLSearchParams({ limit: String(limit) });
+  return request<GraphSubgraph>(`/api/graph/overview?${params.toString()}`);
 }
 
 export async function searchGraphEntities(
@@ -591,9 +572,7 @@ export async function searchGraphEntities(
   limit: number,
 ): Promise<GraphSearchResult> {
   const params = new URLSearchParams({ q: query, limit: String(limit) });
-  return parseResponse<GraphSearchResult>(
-    await fetch(`/api/graph/search?${params.toString()}`),
-  );
+  return request<GraphSearchResult>(`/api/graph/search?${params.toString()}`);
 }
 
 export async function getGraphNeighbors(
@@ -605,32 +584,22 @@ export async function getGraphNeighbors(
     limit: String(limit),
     depth: String(depth),
   });
-  return parseResponse<GraphSubgraph>(
-    await fetch(
-      `/api/graph/neighbors/${encodeURIComponent(entityId)}?${params.toString()}`,
-    ),
+  return request<GraphSubgraph>(
+    `/api/graph/neighbors/${encodeURIComponent(entityId)}?${params.toString()}`,
   );
 }
 
 export async function getWikiEntries(): Promise<WikiEntries> {
-  return parseResponse<WikiEntries>(await fetch("/api/wiki/entries"));
+  return request<WikiEntries>("/api/wiki/entries");
 }
 
 export async function getWikiEntry(
   communityId: number,
 ): Promise<WikiEntryDetail> {
-  return parseResponse<WikiEntryDetail>(
-    await fetch(`/api/wiki/entries/${communityId}`),
-  );
+  return request<WikiEntryDetail>(`/api/wiki/entries/${communityId}`);
 }
 
 // 全量幂等生成（等价 `siku wiki`），图谱产物缺失时后端返回 graph_artifacts_missing
 export async function generateWiki(): Promise<WikiGenerateResponse> {
-  return parseResponse<WikiGenerateResponse>(
-    await fetch("/api/wiki", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    }),
-  );
+  return jsonRequest<WikiGenerateResponse>("/api/wiki", "POST", {});
 }

@@ -1,30 +1,43 @@
 """浏览、图谱与 wiki 的只读读取面：只查询既有产物，不写回、不触发生成。
 
 错误语义：整库损坏映射为 409，单条目损坏映射为 422；清单遇到单条损坏时跳过并
-记日志，不拖垮其余条目。
+记日志，不拖垮其余条目。返回值直接使用 ``api.models`` 的响应模型（无内层搬运
+dataclass），构造点与契约字段因此单点对应。
 """
 
 from __future__ import annotations
 
 import logging
-import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from siku.api.models import (
+    GraphEdgeResponse,
+    GraphNodeResponse,
+    GraphSearchResponse,
+    GraphStatsResponse,
+    GraphSubgraphResponse,
+    NoteDetailResponse,
+    NoteSummaryResponse,
+    WikiEntryDetailResponse,
+    WikiEntrySummaryResponse,
+)
 from siku.graph.models import Community, Entity, Relation
 from siku.graph.store import load_graph
 from siku.retrieve.errors import NoteParseError
 from siku.retrieve.models import DocumentRecord
 from siku.retrieve.notes_reader import read_frontmatter, section_anchors, strip_frontmatter
-from siku.sync.vault_layout import NOTES_DIR_NAME
-from siku.wiki.render import ENTRIES_DIR_NAME, WIKI_DIR_NAME, entry_file_name
+from siku.vault_layout import NOTES_DIR_NAME
+from siku.wiki.render import (
+    ENTRIES_DIR_NAME,
+    WIKI_DIR_NAME,
+    entry_fallback_title,
+    entry_file_name,
+    parse_entry_file_name,
+)
 
 logger = logging.getLogger(__name__)
-
-# 与 ``wiki.render.entry_file_name`` 使用相同的编号格式。
-_ENTRY_FILE_RE = re.compile(r"community-([0-9]{4})\.md\Z")
 
 
 class NoteNotFoundError(Exception):
@@ -47,84 +60,7 @@ class WikiEntryReadError(Exception):
     """wiki 读取：条目存在但内容读取失败（损坏/权限/竞态删除）。"""
 
 
-@dataclass(frozen=True)
-class NoteSummaryData:
-    source_id: str
-    source_name: str
-    note_path: str
-    source_hash: str
-    extractor: str
-
-
-@dataclass(frozen=True)
-class NoteDetailData(NoteSummaryData):
-    """Markdown 全文（不含 frontmatter）与区块锚点。"""
-
-    anchors: list[str]
-    content: str
-
-
-@dataclass(frozen=True)
-class GraphStatsData:
-    nodes: int
-    edges: int
-    communities: int
-    types: dict[str, int]
-
-
-@dataclass(frozen=True)
-class GraphNodeData:
-    entity_id: str
-    name: str
-    type: str
-    degree: int
-    community_id: int | None
-
-
-@dataclass(frozen=True)
-class GraphEdgeData:
-    source: str
-    target: str
-    type: str
-
-
-@dataclass(frozen=True)
-class GraphSubgraphData:
-    """有界子图；结果超限时由服务端截断并标记。"""
-
-    nodes: list[GraphNodeData]
-    edges: list[GraphEdgeData]
-    truncated: bool
-    total_nodes: int
-    total_edges: int
-
-
-@dataclass(frozen=True)
-class GraphSearchData(GraphSubgraphData):
-    """实体搜索结果，附查询词与生效上限。"""
-
-    query: str
-    limit: int
-
-
-@dataclass(frozen=True)
-class WikiEntryData:
-    """条目文件 mtime 即生成时间。"""
-
-    community_id: int
-    title: str
-    generated_at: str
-
-
-@dataclass(frozen=True)
-class WikiEntryDetailData:
-    community_id: int
-    title: str
-    content: str
-    generated_at: str
-
-
-def list_notes(vault: Path, page: int, page_size: int) -> tuple[list[NoteSummaryData], int]:
+def list_notes(vault: Path, page: int, page_size: int) -> tuple[list[NoteSummaryResponse], int]:
     """投影清单：note_path 字典序稳定排序后切片；notes 目录缺失视为空库。"""
     records = _scan_records(vault)
     start = (page - 1) * page_size
@@ -132,7 +68,7 @@ def list_notes(vault: Path, page: int, page_size: int) -> tuple[list[NoteSummary
     return [_summary_of(record) for record in window], len(records)
 
 
-def read_note_detail(vault: Path, source_id: str) -> NoteDetailData:
+def read_note_detail(vault: Path, source_id: str) -> NoteDetailResponse:
     """单篇投影：现扫 frontmatter 匹配 source_id，正文剥 frontmatter 后原样返回。"""
     for record in _scan_records(vault):
         if record.source_id == source_id:
@@ -142,7 +78,7 @@ def read_note_detail(vault: Path, source_id: str) -> NoteDetailData:
             except (OSError, UnicodeDecodeError) as exc:
                 raise NoteParseError(f"Failed to read projection {note_path.name}: {exc}") from exc
             body = strip_frontmatter(text)
-            return NoteDetailData(
+            return NoteDetailResponse(
                 source_id=record.source_id,
                 source_name=record.source_name,
                 note_path=record.note_path,
@@ -154,10 +90,10 @@ def read_note_detail(vault: Path, source_id: str) -> NoteDetailData:
     raise NoteNotFoundError(f"Unknown note source_id: {source_id}")
 
 
-def graph_stats(data_dir: Path) -> GraphStatsData:
+def graph_stats(data_dir: Path) -> GraphStatsResponse:
     entities, relations, communities = load_graph(data_dir)
     types: Counter[str] = Counter(entity.type for entity in entities)
-    return GraphStatsData(
+    return GraphStatsResponse(
         nodes=len(entities),
         edges=len(relations),
         communities=len(communities),
@@ -165,7 +101,7 @@ def graph_stats(data_dir: Path) -> GraphStatsData:
     )
 
 
-def graph_overview(data_dir: Path, *, limit: int) -> GraphSubgraphData:
+def graph_overview(data_dir: Path, *, limit: int) -> GraphSubgraphResponse:
     """取度数最高的 N 个节点及它们之间的边；超限时标记截断。"""
     entities, relations, communities = load_graph(data_dir)
     degrees = _degree_map(relations)
@@ -174,7 +110,7 @@ def graph_overview(data_dir: Path, *, limit: int) -> GraphSubgraphData:
     ordered = sorted(entities, key=lambda item: (-degrees.get(item.entity_id, 0), item.entity_id))
     selected = ordered[:limit]
     selected_ids = {node.entity_id for node in selected}
-    return GraphSubgraphData(
+    return GraphSubgraphResponse(
         nodes=_node_views(selected, degrees, community_of),
         edges=_induced_edges(relations, selected_ids),
         truncated=len(entities) > limit,
@@ -183,7 +119,7 @@ def graph_overview(data_dir: Path, *, limit: int) -> GraphSubgraphData:
     )
 
 
-def graph_search(data_dir: Path, *, query: str, limit: int) -> GraphSearchData:
+def graph_search(data_dir: Path, *, query: str, limit: int) -> GraphSearchResponse:
     """按名称大小写不敏感包含匹配，按度数、名称、id 排序，超限时标记截断。"""
     entities, relations, communities = load_graph(data_dir)
     needle = query.strip().casefold()
@@ -193,7 +129,7 @@ def graph_search(data_dir: Path, *, query: str, limit: int) -> GraphSearchData:
     # 孤立实体度数按 0 处理，与 overview 一致。
     candidates.sort(key=lambda item: (-degrees.get(item.entity_id, 0), item.name, item.entity_id))
     selected = candidates[:limit]
-    return GraphSearchData(
+    return GraphSearchResponse(
         nodes=_node_views(selected, degrees, community_of),
         edges=[],
         truncated=len(candidates) > limit,
@@ -204,7 +140,9 @@ def graph_search(data_dir: Path, *, query: str, limit: int) -> GraphSearchData:
     )
 
 
-def graph_neighbors(data_dir: Path, entity_id: str, *, limit: int, depth: int) -> GraphSubgraphData:
+def graph_neighbors(
+    data_dir: Path, entity_id: str, *, limit: int, depth: int
+) -> GraphSubgraphResponse:
     """从中心节点逐层 BFS；名额按层分配，避免远层高度数节点挤掉直连邻居。"""
     entities, relations, communities = load_graph(data_dir)
     degrees = _degree_map(relations)
@@ -238,7 +176,7 @@ def graph_neighbors(data_dir: Path, entity_id: str, *, limit: int, depth: int) -
         for entity in sorted(entities, key=lambda item: item.entity_id)
         if entity.entity_id in selected_ids
     ]
-    return GraphSubgraphData(
+    return GraphSubgraphResponse(
         nodes=_node_views(selected_entities, degrees, community_of),
         edges=_induced_edges(relations, selected_ids),
         truncated=len(visited) > limit,
@@ -247,7 +185,7 @@ def graph_neighbors(data_dir: Path, entity_id: str, *, limit: int, depth: int) -
     )
 
 
-def list_wiki_entries(data_dir: Path) -> list[WikiEntryData]:
+def list_wiki_entries(data_dir: Path) -> list[WikiEntrySummaryResponse]:
     """wiki 条目清单：扫描条目目录，按社区编号升序，时效取文件 mtime。
 
     单条损坏跳过留痕（清单是浏览入口，精确错误留给单条读取）。
@@ -260,12 +198,11 @@ def list_wiki_entries(data_dir: Path) -> list[WikiEntryData]:
         raise WikiMissingError(
             f"Wiki entries directory vanished during scan: {entries_dir}"
         ) from exc
-    entries: list[WikiEntryData] = []
+    entries: list[WikiEntrySummaryResponse] = []
     for path in paths:
-        match = _ENTRY_FILE_RE.fullmatch(path.name)
-        if not match or not path.is_file():
+        community_id = parse_entry_file_name(path.name)
+        if community_id is None or not path.is_file():
             continue
-        community_id = int(match.group(1))
         try:
             content = _read_entry(path)
             generated_at = _generated_at(path)
@@ -273,7 +210,7 @@ def list_wiki_entries(data_dir: Path) -> list[WikiEntryData]:
             logger.warning("Skipped unreadable wiki entry: detail=%s", exc)
             continue
         entries.append(
-            WikiEntryData(
+            WikiEntrySummaryResponse(
                 community_id=community_id,
                 title=_entry_title(content, community_id),
                 generated_at=generated_at,
@@ -282,13 +219,13 @@ def list_wiki_entries(data_dir: Path) -> list[WikiEntryData]:
     return sorted(entries, key=lambda item: item.community_id)
 
 
-def read_wiki_entry(data_dir: Path, community_id: int) -> WikiEntryDetailData:
+def read_wiki_entry(data_dir: Path, community_id: int) -> WikiEntryDetailResponse:
     """读取单条 wiki 条目，不触发生成。"""
     path = _entries_dir_or_raise(data_dir) / entry_file_name(community_id)
     if not path.is_file():
         raise WikiEntryNotFoundError(f"Unknown wiki entry: {community_id}")
     content = _read_entry(path)
-    return WikiEntryDetailData(
+    return WikiEntryDetailResponse(
         community_id=community_id,
         title=_entry_title(content, community_id),
         content=content,
@@ -319,8 +256,8 @@ def _scan_records(vault: Path) -> list[DocumentRecord]:
     return records
 
 
-def _summary_of(record: DocumentRecord) -> NoteSummaryData:
-    return NoteSummaryData(
+def _summary_of(record: DocumentRecord) -> NoteSummaryResponse:
+    return NoteSummaryResponse(
         source_id=record.source_id,
         source_name=record.source_name,
         note_path=record.note_path,
@@ -349,9 +286,9 @@ def _node_views(
     entities: list[Entity],
     degrees: dict[str, int],
     community_of: dict[str, int],
-) -> list[GraphNodeData]:
+) -> list[GraphNodeResponse]:
     return [
-        GraphNodeData(
+        GraphNodeResponse(
             entity_id=entity.entity_id,
             name=entity.name,
             type=entity.type,
@@ -362,9 +299,11 @@ def _node_views(
     ]
 
 
-def _induced_edges(relations: tuple[Relation, ...], selected_ids: set[str]) -> list[GraphEdgeData]:
+def _induced_edges(
+    relations: tuple[Relation, ...], selected_ids: set[str]
+) -> list[GraphEdgeResponse]:
     return [
-        GraphEdgeData(
+        GraphEdgeResponse(
             source=relation.source_entity_id,
             target=relation.target_entity_id,
             type=relation.type,
@@ -395,7 +334,7 @@ def _entry_title(content: str, community_id: int) -> str:
             title = line[2:].strip()
             if title:
                 return title
-    return f"社区 {community_id:04d}"
+    return entry_fallback_title(community_id)
 
 
 def _generated_at(path: Path) -> str:

@@ -28,7 +28,7 @@ from siku.sync.service import (
     source_id_of_artifact,
     stage_file,
 )
-from siku.sync.vault_layout import (
+from siku.vault_layout import (
     ATTACHMENTS_DIR_NAME,
     NOTES_DIR_NAME,
     QUARANTINE_DIR_NAME,

@@ -19,6 +19,7 @@ from pydantic_settings import BaseSettings
 from siku import model_supply
 from siku.api.messages import (
     CHANNEL_LABELS,
+    CREDENTIAL_PAIRING_HINT,
     ErrorMapping,
     map_domain_error,
     protocol_error_mapping,
@@ -159,6 +160,14 @@ def masked_view(
     )
 
 
+def _reject_non_llm_protocol(channel: str) -> None:
+    """protocol 字段仅 LLM 通道可用；写入校验与探测目标解析共用同一规则与文案。"""
+    if channel != "llm":
+        raise SettingsValidationError(
+            f"{CHANNEL_LABELS[channel]} 通道不支持设置接口协议：protocol 仅 LLM 通道可用，请留空。"
+        )
+
+
 def _validate_value(channel: str, field: str, value: str) -> str:
     """校验单个非空提交值并返回去空白结果；非法即抛中文指引错误。"""
     text = value.strip()
@@ -181,10 +190,7 @@ def _validate_value(channel: str, field: str, value: str) -> str:
             "（字母、数字、下划线，且不以数字开头）。"
         )
     if field == "protocol":
-        if channel != "llm":
-            raise SettingsValidationError(
-                f"{label} 通道不支持设置接口协议：protocol 仅 LLM 通道可用，请留空。"
-            )
+        _reject_non_llm_protocol(channel)
         if text not in LLM_PROTOCOLS:
             raise SettingsValidationError(
                 f"{label} 通道的 protocol 非法：仅支持 {' / '.join(LLM_PROTOCOLS)}。"
@@ -265,10 +271,8 @@ def resolve_probe_target(request: SettingsTestRequest) -> ProbeTarget:
     """
     channel = request.channel
     # 非空协议覆盖仅对 LLM 通道有效；省略或空白时回落到当前配置。
-    if _nonblank(request.protocol) and channel != "llm":
-        raise SettingsValidationError(
-            f"{CHANNEL_LABELS[channel]} 通道不支持设置接口协议：protocol 仅 LLM 通道可用，请留空。"
-        )
+    if _nonblank(request.protocol):
+        _reject_non_llm_protocol(channel)
     protocol_override = (
         _validate_value(channel, "protocol", request.protocol)
         if request.protocol is not None and request.protocol.strip() and channel == "llm"
@@ -444,7 +448,7 @@ def _map_credential_rejected(exc: Exception, label: str, protocol: str | None) -
         503,
         "model_not_available",
         f"{label} 端点拒绝了当前凭证：请在表单核对该通道的 api_key 与 base_url 是否成套"
-        "（同一厂商同一账号；不同厂商的 key 不能跨端点使用），修正后保存免重启生效。",
+        f"（{CREDENTIAL_PAIRING_HINT}），修正后保存免重启生效。",
     )
 
 
@@ -492,7 +496,7 @@ def _map_auth_rejected(exc: Exception, label: str, protocol: str | None) -> Erro
         503,
         "llm_provider_error",
         f"{label} 端点拒绝了当前凭证：请在表单核对 api_key 与 base_url 是否成套"
-        "（同一厂商同一账号；不同厂商的 key 不能跨端点使用），修正后保存免重启生效。",
+        f"（{CREDENTIAL_PAIRING_HINT}），修正后保存免重启生效。",
     )
 
 

@@ -42,15 +42,25 @@ def detect_communities(graph: nx.Graph) -> tuple[tuple[str, ...], ...]:
     return tuple(sorted(tuple(sorted(members)) for members in raw_communities))
 
 
+def internal_relations(
+    relations: Iterable[Relation], member_entity_ids: set[str]
+) -> list[Relation]:
+    """社区内部关系（跨社区边不计入）；保持输入顺序，谓词单点供摘要与缓存键共用。"""
+    return [
+        relation
+        for relation in relations
+        if relation.source_entity_id in member_entity_ids
+        and relation.target_entity_id in member_entity_ids
+    ]
+
+
 def internal_relation_triples(
     relations: Iterable[Relation], member_entity_ids: set[str]
 ) -> list[list[str]]:
     """社区内部关系三元组（跨社区边不计入），确定性排序。"""
     triples = [
         [relation.source_entity_id, relation.target_entity_id, relation.type]
-        for relation in relations
-        if relation.source_entity_id in member_entity_ids
-        and relation.target_entity_id in member_entity_ids
+        for relation in internal_relations(relations, member_entity_ids)
     ]
     return sorted(triples)
 

@@ -1,5 +1,5 @@
 import { screen } from "@testing-library/react";
-import { render } from "./test-utils";
+import { jsonResponse, mockFetchByRoutes, render } from "./test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { WikiEntries, WikiEntryDetail } from "./api";
@@ -26,33 +26,6 @@ const entryDetail: WikiEntryDetail = {
   content: "# 社区 0001\n\n## 摘要\n\n本地优先的知识库。",
   generated_at: "2026-09-19T10:00:00+08:00",
 };
-
-function jsonResponse(payload: unknown, ok = true) {
-  return Promise.resolve({
-    ok,
-    json: () => Promise.resolve(payload),
-  } as Response);
-}
-
-function mockFetchByRoutes(
-  routes: Record<string, () => ReturnType<typeof jsonResponse>>,
-) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const route = routes[url.replace(/^https?:\/\/[^/]+/, "")];
-      if (route === undefined) {
-        throw new Error(`unexpected fetch: ${url}`);
-      }
-      return route();
-    },
-  );
-}
 
 afterEach(() => {
   vi.restoreAllMocks();

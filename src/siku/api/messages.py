@@ -31,7 +31,7 @@ from siku.graph.errors import (
     LlmProviderError,
     LlmRateLimitError,
 )
-from siku.graph.providers import DEFAULT_API_KEY_ENV
+from siku.graph.providers import DEFAULT_API_KEY_ENV, LLM_PROTOCOLS
 from siku.ingest import (
     ConverterUnavailableIngestError,
     CorruptDocumentIngestError,
@@ -68,6 +68,12 @@ ErrorSurface = Literal["cli", "http"]
 
 # 通道 token → 中文面标签（结构化字段驱动文案，不解析英文 message）。
 CHANNEL_LABELS: dict[str, str] = {"llm": "LLM", "embedding": "embedding", "rerank": "rerank"}
+
+# 凭证配对口径的固定句：跨通用/问答/探测三张映射表与 settings 校验共用，禁止各处重写。
+CREDENTIAL_PAIRING_HINT = "同一厂商同一账号；不同厂商的 key 不能跨端点使用"
+
+# 协议合法名单的用户面文案（与 LLM_PROTOCOLS 同源，禁止在文案里再硬编码名单）。
+_PROTOCOL_LIST_TEXT = " / ".join(LLM_PROTOCOLS)
 
 
 def channel_label(channel: str) -> str:
@@ -112,13 +118,13 @@ def _llm_auth(exc: Exception, api_key_env: str, surface: ErrorSurface) -> ErrorM
             503,
             "llm_provider_error",
             "LLM 端点拒绝了当前凭证：请到「设置」页核对 LLM 通道的 api_key 与 base_url 是否成套"
-            "（同一厂商同一账号；不同厂商的 key 不能跨端点使用），保存后免重启生效，再重试。",
+            f"（{CREDENTIAL_PAIRING_HINT}），保存后免重启生效，再重试。",
         )
     return ErrorMapping(
         503,
         "llm_provider_error",
         "LLM 端点拒绝了当前凭证：请核对 api_key / api_key_env 与 base_url 是否成套"
-        f"（同一厂商同一账号；不同厂商的 key 不能跨端点使用）；配置见 {config_file_path()} 的 "
+        f"（{CREDENTIAL_PAIRING_HINT}）；配置见 {config_file_path()} 的 "
         "[llm] 段，或用 --llm-base-url / --api-key-env 指定后重试。",
     )
 
@@ -208,14 +214,13 @@ def _model_credential(exc: Exception, api_key_env: str, surface: ErrorSurface) -
             503,
             "model_not_available",
             f"{label} 端点拒绝了当前凭证：请到「设置」页核对该通道的 api_key 与 base_url "
-            "是否成套（同一厂商同一账号；不同厂商的 key 不能跨端点使用），"
-            "保存后免重启生效，再重试。",
+            f"是否成套（{CREDENTIAL_PAIRING_HINT}），保存后免重启生效，再重试。",
         )
     return ErrorMapping(
         503,
         "model_not_available",
         f"{label} 端点拒绝了当前凭证：请核对该通道的 api_key / api_key_env 与 base_url 是否成套"
-        "（同一厂商同一账号；不同厂商的 key 不能跨端点使用）；配置见 "
+        f"（{CREDENTIAL_PAIRING_HINT}）；配置见 "
         f"{config_file_path()} 的 [{credential.channel}] 段，"
         f"或用 --{credential.channel}-api-key-env 指定后重试。",
     )
@@ -544,8 +549,7 @@ def _ask_llm_auth(exc: Exception, api_key_env: str, surface: ErrorSurface) -> Er
         503,
         "llm_provider_error",
         "LLM 端点拒绝了当前凭证：请到「设置」页核对 LLM 通道的 api_key 与 base_url "
-        "是否成套（同一厂商同一账号；不同厂商的 key 不能跨端点使用），"
-        "保存后免重启生效，再回到问答重试。",
+        f"是否成套（{CREDENTIAL_PAIRING_HINT}），保存后免重启生效，再回到问答重试。",
     )
 
 
@@ -613,15 +617,15 @@ def protocol_error_mapping(exc: ProtocolConfigError, *, surface: ErrorSurface) -
         return ErrorMapping(
             503,
             "invalid_settings",
-            "LLM 通道的接口协议（protocol）取值非法：仅支持 openai-chat / anthropic / "
-            "openai-responses。该值来自环境变量 SIKU_LLM_PROTOCOL，优先级高于本机配置文件，"
+            f"LLM 通道的接口协议（protocol）取值非法：仅支持 {_PROTOCOL_LIST_TEXT}。"
+            "该值来自环境变量 SIKU_LLM_PROTOCOL，优先级高于本机配置文件，"
             "在「设置」页保存覆盖不了它——请在启动服务的那个环境里取消或修正该变量后重启服务。",
         )
     return ErrorMapping(
         503,
         "invalid_settings",
-        "LLM 通道的接口协议（protocol）取值非法：仅支持 openai-chat / anthropic / "
-        "openai-responses。该值来自环境变量 SIKU_LLM_PROTOCOL，优先级高于 "
+        f"LLM 通道的接口协议（protocol）取值非法：仅支持 {_PROTOCOL_LIST_TEXT}。"
+        "该值来自环境变量 SIKU_LLM_PROTOCOL，优先级高于 "
         f"{config_file_path()} 的 [llm] protocol——请取消或修正该变量后重新执行本命令。",
     )
 

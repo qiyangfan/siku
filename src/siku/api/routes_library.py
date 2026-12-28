@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
@@ -14,8 +15,9 @@ from fastapi import FastAPI, File, UploadFile
 from fastapi.responses import JSONResponse
 
 from siku.api.http_help import (
+    HTTP_WRITE_LOCK_TIMEOUT_SECS,
+    JOB_BUSY_RESPONSE,
     LIBRARY_BUSY_RESPONSE,
-    WRITE_LOCK_TIMEOUT_SECS,
     error_response,
     log_and_map,
     paths_overlap,
@@ -44,7 +46,7 @@ from siku.api.models import (
     LibrarySourcesResponse,
     LibrarySourceUpdateRequest,
 )
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard_for
 from siku.sync.registry import SourceAlreadyRegisteredError, SyncRegistry
 from siku.sync.removal import (
     SourceNotFoundError,
@@ -53,6 +55,29 @@ from siku.sync.removal import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _discard_staged_all(paths: list[Path]) -> None:
+    """上传暂存批量的用毕即删（失败清理与忙时清理共用）。"""
+    for path in paths:
+        discard_staged(path)
+
+
+def _start_library_job(
+    start: Callable[[], LibraryJobResponse],
+    *,
+    on_busy: Callable[[], None] | None = None,
+) -> LibraryJobResponse | JSONResponse:
+    """启动资料库任务并把忙冲突统一转 409（五个触发端点共用一份错误码与文案）。
+
+    ``on_busy`` 供摄取端点在忙时清理已暂存的上传文件。
+    """
+    try:
+        return start()
+    except LibraryJobBusyError:
+        if on_busy is not None:
+            on_busy()
+        return error_response(*JOB_BUSY_RESPONSE)
 
 
 def register_library_routes(
@@ -75,7 +100,9 @@ def register_library_routes(
         api_key_env=api_key_env,
     )
     _register_library_source_create(application, vault=vault, sync_registry=sync_registry)
-    _register_library_source_update(application, vault=vault, sync_registry=sync_registry)
+    _register_library_source_update(
+        application, vault=vault, data_dir=data_dir, sync_registry=sync_registry
+    )
     _register_library_scan_settings(
         application, sync_registry=sync_registry, library_jobs=library_jobs
     )
@@ -124,16 +151,7 @@ def _register_library_views(
         """来源目录登记清单（库域注册表掩码视图，按路径排序）。"""
         sources = sync_registry.list_sources()
         return LibrarySourcesResponse(
-            sources=[
-                LibrarySourceInfo(
-                    id=source.id,
-                    path=source.path,
-                    enabled=source.enabled,
-                    created_at=source.created_at,
-                    last_scan_at=source.last_scan_at,
-                )
-                for source in sources
-            ]
+            sources=[LibrarySourceInfo.from_source(source) for source in sources]
         )
 
 
@@ -176,19 +194,14 @@ def _register_library_source_create(
         except OSError as exc:
             logger.debug("API source registration failed: detail=%s", exc)
             return error_response(500, "internal_error", "服务内部错误，请重试；技术详情见日志。")
-        return LibrarySourceInfo(
-            id=source.id,
-            path=source.path,
-            enabled=source.enabled,
-            created_at=source.created_at,
-            last_scan_at=source.last_scan_at,
-        )
+        return LibrarySourceInfo.from_source(source)
 
 
 def _register_library_source_update(
     application: FastAPI,
     *,
     vault: Path,
+    data_dir: Path,
     sync_registry: SyncRegistry,
 ) -> None:
     @application.put("/api/library/sources/{source_id}", response_model=LibrarySourceInfo)
@@ -196,21 +209,21 @@ def _register_library_source_update(
         source_id: str, request: LibrarySourceUpdateRequest
     ) -> LibrarySourceInfo | JSONResponse:
         """启停来源目录：停用后扫描跳过该目录，登记与文档不受影响。"""
-        # 启停改变同步归属，需与移除、扫描共用同库写锁。
+        # 启停改变同步归属，需与移除、扫描共用同库写锁与中断移除恢复（统一守卫）。
         try:
-            with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+            with library_write_guard_for(
+                vault,
+                target_vault=vault,
+                data_dir=data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
                 source = sync_registry.set_source_enabled(source_id, request.enabled)
         except LibraryWriteBusyError:
             return error_response(*LIBRARY_BUSY_RESPONSE)
         if source is None:
             return error_response(404, "source_not_found", "来源目录登记不存在，请刷新后重试。")
-        return LibrarySourceInfo(
-            id=source.id,
-            path=source.path,
-            enabled=source.enabled,
-            created_at=source.created_at,
-            last_scan_at=source.last_scan_at,
-        )
+        return LibrarySourceInfo.from_source(source)
 
     @application.delete(
         "/api/library/sources/{source_id}", response_model=LibrarySourceRemovedResponse
@@ -218,7 +231,13 @@ def _register_library_source_update(
     def library_sources_delete(source_id: str) -> LibrarySourceRemovedResponse | JSONResponse:
         """移除登记与检测缓存；已入库文档与既有标记不受影响。"""
         try:
-            with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
+            with library_write_guard_for(
+                vault,
+                target_vault=vault,
+                data_dir=data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
                 removed = sync_registry.remove_source(source_id)
         except LibraryWriteBusyError:
             return error_response(*LIBRARY_BUSY_RESPONSE)
@@ -236,20 +255,12 @@ def _register_library_scan_settings(
     @application.post("/api/library/scan", response_model=LibraryJobResponse)
     def library_scan(request: LibraryScanRequest) -> LibraryJobResponse | JSONResponse:
         """立即执行一轮来源扫描：变更入库幂等，进度经任务快照轮询反馈。"""
-        try:
-            return library_jobs.start_scan(full=request.full)
-        except LibraryJobBusyError:
-            return error_response(
-                409, "library_job_busy", "已有一个摄取或重建任务正在执行，请等待其完成后再试。"
-            )
+        return _start_library_job(lambda: library_jobs.start_scan(full=request.full))
 
     @application.get("/api/library/scan-settings", response_model=LibraryScanSettingsResponse)
     def library_scan_settings_read() -> LibraryScanSettingsResponse:
         """自动扫描间隔（秒；0 = 关闭）与图谱自动刷新开关（缺省关闭）。"""
-        return LibraryScanSettingsResponse(
-            interval_secs=sync_registry.get_scan_interval(),
-            graph_auto_refresh=sync_registry.get_graph_auto_refresh(),
-        )
+        return _scan_settings_view(sync_registry)
 
     @application.put("/api/library/scan-settings", response_model=LibraryScanSettingsResponse)
     def library_scan_settings_write(
@@ -264,10 +275,15 @@ def _register_library_scan_settings(
             sync_registry.set_scan_interval(request.interval_secs)
         if request.graph_auto_refresh is not None:
             sync_registry.set_graph_auto_refresh(request.graph_auto_refresh)
-        return LibraryScanSettingsResponse(
-            interval_secs=sync_registry.get_scan_interval(),
-            graph_auto_refresh=sync_registry.get_graph_auto_refresh(),
-        )
+        return _scan_settings_view(sync_registry)
+
+
+def _scan_settings_view(sync_registry: SyncRegistry) -> LibraryScanSettingsResponse:
+    """扫描设置读写两端点共用的响应构造。"""
+    return LibraryScanSettingsResponse(
+        interval_secs=sync_registry.get_scan_interval(),
+        graph_auto_refresh=sync_registry.get_graph_auto_refresh(),
+    )
 
 
 def _register_library_purge(
@@ -284,12 +300,7 @@ def _register_library_purge(
                 "purge_confirm_required",
                 "清理需要显式确认：请在请求中携带 confirm=true。",
             )
-        try:
-            return library_jobs.start_purge()
-        except LibraryJobBusyError:
-            return error_response(
-                409, "library_job_busy", "已有一个摄取或重建任务正在执行，请等待其完成后再试。"
-            )
+        return _start_library_job(library_jobs.start_purge)
 
 
 def _register_library_remove(
@@ -327,12 +338,7 @@ def _register_library_remove(
                 "该资料由来源目录同步管理：请经来源目录的停用/解除登记与既有清理流程处理，"
                 "不能手动单项移除。",
             )
-        try:
-            return library_jobs.start_remove(request.source_id)
-        except LibraryJobBusyError:
-            return error_response(
-                409, "library_job_busy", "已有一个摄取或重建任务正在执行，请等待其完成后再试。"
-            )
+        return _start_library_job(lambda: library_jobs.start_remove(request.source_id))
 
 
 def _register_library_ingest(
@@ -350,24 +356,18 @@ def _register_library_ingest(
             # extend 惰性消费：中途失败时已暂存的文件仍留在 staged，供下方清理。
             staged.extend(stage_upload(upload.filename or "", upload.file) for upload in files)
         except ValueError:
-            for path in staged:
-                discard_staged(path)
+            _discard_staged_all(staged)
             return error_response(422, "invalid_request", "请求参数无效，请检查后重试。")
         except OSError:
-            for path in staged:
-                discard_staged(path)
+            _discard_staged_all(staged)
             logger.debug("API library staging failed", exc_info=True)
             return error_response(500, "internal_error", "服务内部错误，请重试；技术详情见日志。")
         # 同内容同名上传会落到同一路径，去重避免重复处理。
         staged = list(dict.fromkeys(staged))
-        try:
-            return library_jobs.start_ingest(staged)
-        except LibraryJobBusyError:
-            for path in staged:
-                discard_staged(path)
-            return error_response(
-                409, "library_job_busy", "已有一个摄取或重建任务正在执行，请等待其完成后再试。"
-            )
+        return _start_library_job(
+            lambda: library_jobs.start_ingest(staged),
+            on_busy=lambda: _discard_staged_all(staged),
+        )
 
 
 def _register_library_jobs(
@@ -403,9 +403,4 @@ def _register_library_jobs(
                 "rebuild_confirm_required",
                 "全量重建需要显式确认：请在请求中携带 confirm=true。",
             )
-        try:
-            return library_jobs.start_rebuild()
-        except LibraryJobBusyError:
-            return error_response(
-                409, "library_job_busy", "已有一个摄取或重建任务正在执行，请等待其完成后再试。"
-            )
+        return _start_library_job(library_jobs.start_rebuild)

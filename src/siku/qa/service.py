@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -23,6 +25,8 @@ from siku.qa.providers import AnswerProvider
 from siku.retrieve.errors import InvalidQueryError
 from siku.retrieve.models import SearchOptions, SearchResult
 from siku.textutil import strip_code_fence
+
+logger = logging.getLogger(__name__)
 
 _NO_EVIDENCE_ANSWER = (
     "当前检索没有找到足够证据，无法可靠回答这个问题。请换一种问法，或先建立/更新检索索引。"
@@ -48,6 +52,14 @@ class Searcher(Protocol):
 
     def search(self, query: str, options: SearchOptions) -> list[SearchResult]:
         """按固定检索参数返回有序结果。"""
+        ...
+
+
+class CloseableSearcher(Searcher, Protocol):
+    """入口执行内核依赖的检索服务面：检索 + 显式关闭（SearchService 即此形状）。"""
+
+    def close(self) -> None:
+        """释放 provider 连接池等持有资源。"""
         ...
 
 
@@ -165,3 +177,43 @@ class AnswerService:
             citation_ids=unique_ids,
             insufficient_evidence=insufficient,
         )
+
+
+def run_ask_entry(
+    *,
+    answer_provider_factory: Callable[[], AnswerProvider],
+    search_service_factory: Callable[[], CloseableSearcher],
+    close_search_service: bool,
+    question: str,
+    top_k: int,
+    candidate_k: int,
+    request_id: str,
+    log_scope: str,
+    log: logging.Logger = logger,
+) -> AskResult:
+    """问答入口（HTTP/MCP）共用的执行内核：provider 生命周期 + 单轮问答 + 完成日志。
+
+    检索服务的所有权由调用方声明（``close_search_service``：HTTP 面为进程内缓存
+    不关闭，MCP 面现装配现关闭）；错误映射与响应塑形留在各入口——错误出口类型
+    （JSONResponse / McpToolError）不同，属入口面语义而非领域逻辑。
+    """
+    provider = answer_provider_factory()
+    try:
+        service = search_service_factory()
+        try:
+            result = AnswerService(service, provider).ask(
+                question, top_k=top_k, candidate_k=candidate_k
+            )
+        finally:
+            if close_search_service:
+                service.close()
+    finally:
+        provider.close()
+    log.info(
+        "%s completed: request_id=%s result_count=%d insufficient_evidence=%s",
+        log_scope,
+        request_id,
+        result.retrieval.result_count,
+        result.insufficient_evidence,
+    )
+    return result

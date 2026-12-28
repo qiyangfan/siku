@@ -1,5 +1,5 @@
 import { screen } from "@testing-library/react";
-import { render } from "./test-utils";
+import { jsonResponse, mockFetchByRoutes, render } from "./test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { NoteDetail, NotesPage } from "./api";
@@ -41,35 +41,7 @@ const noteDetail: NoteDetail = {
   content: "# 样例文档\n\n这是**加粗**正文。",
 };
 
-function jsonResponse(payload: unknown, ok = true) {
-  return Promise.resolve({
-    ok,
-    json: () => Promise.resolve(payload),
-  } as Response);
-}
-
 /** 按 URL 路由的 fetch 替身（只覆盖本用例需要的路径；路由函数收到完整 url）。 */
-function mockFetchByRoutes(
-  routes: Record<string, (url: string) => ReturnType<typeof jsonResponse>>,
-) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(
-    (input: string | URL | Request) => {
-      const url =
-        typeof input === "string"
-          ? input
-          : input instanceof URL
-            ? input.href
-            : input.url;
-      const path = url.replace(/^https?:\/\/[^/]+/, "").split("?")[0] ?? "";
-      const route = routes[path];
-      if (route === undefined) {
-        throw new Error(`unexpected fetch: ${url}`);
-      }
-      return route(url);
-    },
-  );
-}
-
 afterEach(() => {
   vi.restoreAllMocks();
 });

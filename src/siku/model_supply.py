@@ -15,7 +15,6 @@ import logging
 import os
 import re
 import sys
-import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +23,7 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from siku.files import atomic_write_bytes
 from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
     DEFAULT_BASE_URL,
@@ -213,19 +213,8 @@ def save_config(config: ModelSupplyConfig, path: Path | None = None) -> None:
         _render_channel("rerank", config.rerank),
     ]
     text = "\n".join(sections) + "\n"
-    fd, tmp_name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.name}.", suffix=".tmp")
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        # 替换前在临时文件上强制 0600，避免继承被放宽的旧权限。
-        os.chmod(tmp_path, CONFIG_FILE_MODE)
-        os.replace(tmp_path, file)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    # fsync + 替换前 0600：配置承载凭证，崩溃一致性与权限语义在此显式声明。
+    atomic_write_bytes(file, text.encode("utf-8"), mode=CONFIG_FILE_MODE, fsync=True)
     logger.info(
         "model supply config written: path=%s llm_model=%s embedding_model=%s rerank_model=%s",
         file,
@@ -574,6 +563,25 @@ def channel_slug(base_url: str, model: str, *, rerank_active: bool) -> str:
     return f"{host_label}-{model_label}{suffix}"
 
 
+def build_reranker_optional(
+    rerank_supply: ChannelValues | None, *, strict: bool = False
+) -> tuple[ResolvedChannel | None, ApiRerankerProvider | None]:
+    """解析并装配 rerank 通道；通道不可用时按 ``strict`` 分流的单点策略。
+
+    ``strict=True``（CLI ``--reranker api``）不可用即抛 ``ModelNotAvailableError``；
+    ``strict=False``（serve/MCP 的静默兜底与 CLI 缺省模式）按 ``reranker=None`` 处理。
+    CLI ``reranker_component`` 与 :func:`build_search_service` 都经本函数取策略，
+    「缺配按 none 兜底」的口径不允许出现第二份实现。
+    """
+    try:
+        channel = resolve_rerank_channel(rerank_supply)
+    except ModelNotAvailableError:
+        if strict:
+            raise
+        return None, None
+    return channel, build_reranker_provider(channel)
+
+
 def build_search_service(
     embedding_supply: ChannelValues | None,
     rerank_supply: ChannelValues | None,
@@ -583,19 +591,14 @@ def build_search_service(
     """装配检索服务：解析 embedding → rerank 缺配按 none 兜底 → 构造 SearchService。
 
     embedding 通道不可用（``ModelNotAvailableError``）直接抛出，由调用方转为入口层
-    错误；rerank 通道不可用按 ``reranker=None`` 处理（与 CLI ``_reranker_component``
-    同口径）。SearchService 构造失败时关闭已建 embedding provider，避免连接泄漏。
+    错误；rerank 兜底策略经 :func:`build_reranker_optional` 单点。SearchService 构造
+    失败时关闭已建 embedding provider，避免连接泄漏。
     """
     embedding_channel = resolve_embedding_channel(embedding_supply)
     embedding = build_embedding_provider(embedding_channel, dimensions=dimensions)
     reranker = None
     try:
-        try:
-            rerank_channel = resolve_rerank_channel(rerank_supply)
-        except ModelNotAvailableError:
-            rerank_channel = None
-        if rerank_channel is not None:
-            reranker = build_reranker_provider(rerank_channel)
+        _, reranker = build_reranker_optional(rerank_supply)
         return SearchService(data_dir, embedding, reranker)
     except Exception:
         embedding.close()

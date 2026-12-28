@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated
 
@@ -42,10 +42,24 @@ from siku.retrieve.evaluation import (
     PROVIDER_KIND_RERANK_NONE,
     CaseResult,
     EvaluationReport,
+    baseline_payload,
+    build_config,
+    check_channel_identity,
+    check_fixture_fingerprint,
+    compare_with_baseline,
+    evaluate,
+    load_baseline,
+    load_golden_set,
+)
+from siku.retrieve.evaluation import (
+    # 别名仅为本文件：评测命令的 `--save-baseline` 参数名与函数同名，留 `save_baseline`
+    # 给 CLI 参数；`save` 动词改由别名入口承担。
+    save_baseline as save_baseline_snapshot,
 )
 from siku.retrieve.models import INDEX_TEXT_VERSION, SearchOptions, SearchResult
 from siku.retrieve.providers import EmbeddingProvider, RerankerProvider, base_url_host
 from siku.retrieve.service import SearchService
+from siku.retrieve.tokenizer import TOKENIZER_VERSION
 
 
 @app.command()
@@ -93,10 +107,7 @@ def search(
     except RetrievalError as exc:
         fail(f"检索失败: {retrieval_error_message(exc)}", exc)
     finally:
-        if embedding is not None:
-            embedding.close()
-        if reranker is not None:
-            reranker.close()
+        _close_providers(embedding, reranker)
     if json_output:
         typer.echo(
             json.dumps(
@@ -123,6 +134,16 @@ def search(
 
 def _result_json(result: SearchResult) -> dict[str, object]:
     return result.to_payload()
+
+
+def _close_providers(
+    embedding: EmbeddingProvider | None, reranker: RerankerProvider | None
+) -> None:
+    """检索/评测两命令共用的 provider 收尾（SearchService 不持有调用方句柄）。"""
+    if embedding is not None:
+        embedding.close()
+    if reranker is not None:
+        reranker.close()
 
 
 @app.command(name="evaluate-retrieval")
@@ -207,27 +228,10 @@ def _run_evaluation(
     rerank_model: str | None,
     rerank_api_key_env: str | None,
 ) -> _EvaluationOutcome:
-    from siku.retrieve.evaluation import (
-        baseline_payload as _baseline_payload,
-    )
-    from siku.retrieve.evaluation import (
-        build_config as _build_config,
-    )
-    from siku.retrieve.evaluation import (
-        evaluate as _evaluate,
-    )
-    from siku.retrieve.evaluation import (
-        load_golden_set as _load_golden_set,
-    )
-    from siku.retrieve.evaluation import (
-        save_baseline as _save_baseline,
-    )
-    from siku.retrieve.tokenizer import TOKENIZER_VERSION
-
     embedding: EmbeddingProvider | None = None
     reranker: RerankerProvider | None = None
     try:
-        cases = _load_golden_set(golden_set)
+        cases = load_golden_set(golden_set)
         embedding_channel, embedding = embedding_component(
             ChannelValues(
                 base_url=embedding_base_url,
@@ -244,15 +248,14 @@ def _run_evaluation(
         )
         service = SearchService(data_dir, embedding, reranker)
         options = SearchOptions()
-        report = _evaluate(cases, lambda query: service.search(query, options))
+        report = evaluate(cases, lambda query: service.search(query, options))
         rerank_active = reranker is not None
         resolved_channel = channel or channel_slug(
             embedding_channel.base_url, embedding_channel.model, rerank_active=rerank_active
         )
-        report = report.__class__(
-            metrics=report.metrics,
-            cases=report.cases,
-            config=_build_config(
+        report = replace(
+            report,
+            config=build_config(
                 embedding_model_id=embedding.model_id,
                 embedding_model_revision=embedding.model_revision,
                 embedding_dimensions=embedding.dimensions,
@@ -278,7 +281,7 @@ def _run_evaluation(
         )
         baseline_saved: Path | None = None
         if save_baseline is not None:
-            _save_baseline(save_baseline, _baseline_payload(report, golden_set))
+            save_baseline_snapshot(save_baseline, baseline_payload(report, golden_set))
             baseline_saved = save_baseline
         return _EvaluationOutcome(
             report=report,
@@ -292,10 +295,7 @@ def _run_evaluation(
     except RetrievalError as exc:
         fail(f"评测失败: {retrieval_error_message(exc)}", exc)
     finally:
-        if embedding is not None:
-            embedding.close()
-        if reranker is not None:
-            reranker.close()
+        _close_providers(embedding, reranker)
 
 
 def _compare_against_baseline(
@@ -305,19 +305,6 @@ def _compare_against_baseline(
     save_baseline: Path | None,
     resolved_channel: str,
 ) -> tuple[bool, bool | None, tuple[str, ...]]:
-    from siku.retrieve.evaluation import (
-        check_channel_identity as _check_channel_identity,
-    )
-    from siku.retrieve.evaluation import (
-        check_fixture_fingerprint as _check_fixture_fingerprint,
-    )
-    from siku.retrieve.evaluation import (
-        compare_with_baseline as _compare_with_baseline,
-    )
-    from siku.retrieve.evaluation import (
-        load_baseline as _load_baseline,
-    )
-
     if not baseline_path.exists():
         if save_baseline is None:
             raise EvaluationError(
@@ -325,12 +312,12 @@ def _compare_against_baseline(
                 f"{baseline_path}; generate one with --save-baseline first."
             )
         return False, None, ()
-    stored_baseline = _load_baseline(baseline_path)
+    stored_baseline = load_baseline(baseline_path)
     # 基线与当前 fixture 不同源时拒绝比较。
-    _check_fixture_fingerprint(stored_baseline, golden_set)
+    check_fixture_fingerprint(stored_baseline, golden_set)
     # 基线通道身份与当前通道不一致时直接失败（ADR-0009）。
-    _check_channel_identity(stored_baseline, report.config)
-    comparison = _compare_with_baseline(report.metrics, stored_baseline)
+    check_channel_identity(stored_baseline, report.config)
+    comparison = compare_with_baseline(report.metrics, stored_baseline)
     return True, comparison.passed, comparison.dropped_metrics
 
 

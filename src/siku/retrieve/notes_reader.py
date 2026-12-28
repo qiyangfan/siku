@@ -13,6 +13,7 @@ from pathlib import Path
 from siku.retrieve.errors import NoteParseError, NotesDirMissingError
 from siku.retrieve.index_text import build_index_text
 from siku.retrieve.models import ChunkRecord, Citation, DocumentRecord, derive_chunk_id
+from siku.vault_layout import NOTES_DIR_NAME
 
 _REQUIRED_FIELDS = ("source_id", "source_hash", "source_name", "extractor")
 _SOURCE_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -221,7 +222,7 @@ def scan_note_frontmatters(vault_root: Path) -> list[DocumentRecord]:
 
     notes 目录缺失属于用户可读错误：先执行 `siku ingest` 再索引。
     """
-    notes_dir = vault_root / "notes"
+    notes_dir = vault_root / NOTES_DIR_NAME
     if not notes_dir.is_dir():
         raise NotesDirMissingError(
             f"No notes directory under vault: {notes_dir}; run 'siku ingest' first"

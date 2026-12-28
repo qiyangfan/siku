@@ -135,6 +135,21 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
    模板、Tauri 锁恢复收敛与健康探测超时常量化入库；94 文件 +2856/-2016。
    行为等价（错误码/状态/文案逐字核对，confirm 两端同形），全量 pytest 970 +
    e2e 2、ui vitest 137、cargo test 11。证据见归档 `review.md`。
+4. ~~refactor-structural-round4~~ ✅（2026-12-28，归档
+   `2026-12-27-refactor-structural-round4`）：结构腐化治理第四轮（全量修复）——
+   13 组残留问题按优先级闭环：资料库任务扩展点 JobSpec 化 + routes 忙 409 单点、
+   App.tsx 拆分（useAskFlow/组件外移，建议区补知识失效依赖）、vault_layout 下沉
+   根层删 import-linter 特批、写锁常量正名 + 来源登记写接统一守卫、清理态守卫
+   统一（wiki 对齐 graph 口径，行为增强）、三入口收敛（rerank 策略/ask 执行内核/
+   to_payload/MCP 族表兜底）、类型与字面量单点、凭证句与协议名单文案常量、
+   原子写单点（siku/files.py）、前端 request 中间层 + ApiErrorCode + 门控/动作/
+   双栏同构件 + 壳页颜色同源断言、Tauri 壳四项收敛；graph-wiki spec 增补
+   「空语料的两面行为」（本轮唯一 spec 增量）；触发器台账补第 4 协议与摘要
+   缓存上限两行。48 文件修改 + 9 新文件，+1299/-1742（净减 443 行）；行为变化
+   仅两处文档语义收敛（来源登记写补恢复前置、wiki 自定义 data_dir 补清理态
+   检查）+ 前端建议区失效重取。pytest 974 + e2e 2、契约零漂移、mypy/ruff/
+   lint-imports/pylint 全绿、ui vitest 140/tsc/eslint/build、cargo test 12/
+   clippy。证据见归档 `review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 
@@ -185,6 +200,8 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
 | docling-core 放开 `typer<0.27` 上界 | typer 随下一轮依赖升级带入 0.27（当前 0.26.8 可用，无急迫性） | 归档 `2026-10-18-upgrade-dependencies-2026-10` |
 | 多跳评测已证 join 通道显著补盲（桥接 8/8 vs 混合 1/8） | 评估 `/api/ask` opt-in 集成与 WebUI 呈现（届时过 golden set 门禁，另开 change；是否立案先对齐排序） | 归档 `2026-11-09-add-entity-join-retrieval` / ADR-0015 |
 | 种子召回或排序成为多跳瓶颈 | 引入 LLM query 实体抽取 / LLM 证据链重排（SAG 消融旁证见 ADR-0015） | 归档 `2026-11-09-add-entity-join-retrieval` / ADR-0015 |
+| 接入第 4 个 LLM 协议 | 收敛 `graph.providers` 的 protocol→adapter 注册表（现三分支顺序匹配 + 名单单点，分支清晰暂不抽象；第四轮审查 P10 裁决） | 归档 `2026-12-27-refactor-structural-round4` |
+| 桌面长驻会话出现附件摘要缓存内存压力 | 给 `AttachmentDigestCache` 加条目上限/LRU（当前无界驻留为 KB 级，无实害） | 归档 `2026-12-27-refactor-structural-round4` |
 
 ## Backlog（明确不进当前阶段，防 scope creep）
 

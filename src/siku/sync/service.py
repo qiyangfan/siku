@@ -17,13 +17,13 @@ from pathlib import Path
 from typing import Literal, Protocol
 from uuid import uuid4
 
+from siku import vault_layout
 from siku.ingest import IngestError, IngestReport
 from siku.retrieve.reduction import (
     publish_staged_reduction,
     remove_staged_reduction,
     stage_index_reduction,
 )
-from siku.sync import vault_layout
 from siku.sync.registry import (
     ENTRY_LINKED,
     ENTRY_UNLINKED,
@@ -35,9 +35,14 @@ from siku.sync.registry import (
 )
 from siku.sync.removal import invalidate_derived_snapshots, removal_eligibility
 from siku.sync.scanner import PlannedIngest, SourcePlan, plan_source
-from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME, QUARANTINE_DIR_NAME
+from siku.vault_layout import (
+    ATTACHMENTS_DIR_NAME,
+    NOTES_DIR_NAME,
+    QUARANTINE_DIR_NAME,
+    SOURCE_ID_SHORT_LEN,
+)
 
-# 旧名兼容 re-export：历史调用方仍从此处导入；新代码请改引 siku.sync.vault_layout。
+# 旧名兼容 re-export：历史调用方仍从此处导入；新代码请改引 siku.vault_layout。
 __all__ = ["ATTACHMENTS_DIR_NAME", "NOTES_DIR_NAME", "QUARANTINE_DIR_NAME"]
 
 logger = logging.getLogger(__name__)
@@ -116,7 +121,7 @@ def stage_file(
                 sink.write(chunk)
         actual_hash = digest.hexdigest()
         relative = source_path.relative_to(feed_root).as_posix()
-        target = staging_root / actual_hash[:12] / dir_id / relative
+        target = staging_root / actual_hash[:SOURCE_ID_SHORT_LEN] / dir_id / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(scratch, target)
     finally:

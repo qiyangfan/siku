@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from siku.api.models import LibraryResponse, LibrarySourceResponse
+from siku.api.models import IngestStatus, LibraryResponse, LibrarySourceResponse
 from siku.extractors import extractor_registry
 from siku.hashing import sha256_of
 from siku.retrieve.errors import RetrievalError
@@ -27,23 +27,22 @@ from siku.sync.registry import (
 )
 from siku.sync.service import (
     QUARANTINE_DIR_NAME,
-    _doc_files,
-    _quarantine_files,
     artifact_basename,
     source_id_of_artifact,
 )
-from siku.sync.vault_layout import ATTACHMENTS_DIR_NAME, NOTES_DIR_NAME
+from siku.vault_layout import (
+    ATTACHMENTS_DIR_NAME,
+    NOTES_DIR_NAME,
+)
+from siku.vault_layout import (
+    doc_files as _doc_files,
+)
+from siku.vault_layout import (
+    quarantine_files as _quarantine_files,
+)
 
-# 与 LibrarySourceResponse.ingest_status 的字面量集保持一致；收敛 annotate 用。
-IngestStatus = Literal[
-    "ingested",
-    "stale",
-    "pending",
-    "ignored",
-    "missing",
-    "superseded",
-    "removing",
-]
+# 资料库清单的索引状态词表（与 LibrarySourceResponse.index_status 同一 Literal 单点）。
+IndexStatus = Literal["indexed", "stale", "missing"]
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +93,7 @@ def _index_status_for(
     digest: str,
     note_rel_path: str,
     manifest: dict[str, tuple[str, str]],
-) -> Literal["indexed", "stale", "missing"]:
+) -> IndexStatus:
     """按附件当前哈希判定索引状态（原件是事实源）：manifest 一致才算 indexed。"""
     if source_id is None:
         return "missing"
@@ -140,7 +139,7 @@ def _source_row(attachment: Path, ctx: _RowContext) -> LibrarySourceResponse:
     source_id = document.source_id if document is not None else source_id_of_artifact(attachment)
     if attachment.suffix.lower() not in ctx.whitelist:
         ingest_status: IngestStatus = "ignored"
-        index_status: Literal["indexed", "stale", "missing"] = "missing"
+        index_status: IndexStatus = "missing"
     else:
         ingest_status = (
             "pending"

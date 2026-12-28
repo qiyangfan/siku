@@ -1,6 +1,11 @@
 import { useCallback, useState } from "react";
 import { useSequencedAsync, type SequencedAsync } from "./use-sequenced-async";
 
+/** 列表项 active-class 三元式的单点：active 时追加 ``-active`` 后缀类。 */
+export function listItemClass(base: string, active: boolean): string {
+  return active ? `${base} ${base}-active` : base;
+}
+
 /**
  * 详情资源打开/返回流程（F6）：浏览笔记与 wiki 条目共用同一模板——
  * 打开时领序号、置 loading、清旧错误，成功替换选中内容，失败清空旧内容再报错
@@ -19,7 +24,7 @@ export function useDetailResource<Id, T>(
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const open = useCallback(
+  const openDetail = useCallback(
     async (id: Id) => {
       const ticket = seq.begin();
       setLoading(true);
@@ -53,11 +58,15 @@ export function useDetailResource<Id, T>(
     setLoading(false);
   }, [seq]);
 
+  // 详情面板展开判定（loading/选中/错误三态）：Browse 与 Wiki 的同一派生式单点。
+  const open = loading || selected !== null || error !== null;
+
   return {
     selected,
     error,
     loading,
     open,
+    openDetail,
     reset,
   };
 }
@@ -69,8 +78,10 @@ export type WikiDetailResource<Id, T> = {
   error: string | null;
   /** 是否正在取详情 */
   loading: boolean;
+  /** 详情面板是否展开（loading/选中/错误任一即展开；双栏布局据此切换） */
+  open: boolean;
   /** 打开详情（领序号 + loading + 清旧内容 + 守卫替换） */
-  open: (id: Id) => Promise<void>;
+  openDetail: (id: Id) => Promise<void>;
   /** 返回列表：作废在途请求并三连重置（选中/错误/loading） */
   reset: () => void;
 };

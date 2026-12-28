@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from siku.files import atomic_write_text
 from siku.graph.models import Entity, Relation, SourceAnchor
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,23 @@ def entry_file_name(community_id: int) -> str:
     return f"community-{community_id:04d}.md"
 
 
+def entry_fallback_title(community_id: int) -> str:
+    """条目标题的缺省文案（正文无 H1 时使用）；渲染与读取面共用同一份。"""
+    return f"社区 {community_id:04d}"
+
+
+_ENTRY_FILE_RE = re.compile(r"community-([0-9]{4})\.md")
+
+
+def parse_entry_file_name(name: str) -> int | None:
+    """从条目文件名解析社区编号；非条目命名返回 None（命名约定的读侧单点）。
+
+    读取面（浏览/wiki 清单）经本函数识别条目文件，不自行镜像文件名格式。
+    """
+    match = _ENTRY_FILE_RE.fullmatch(name)
+    return int(match.group(1)) if match else None
+
+
 def render_entry(
     *,
     community_id: int,
@@ -38,7 +57,7 @@ def render_entry(
 ) -> str:
     """渲染单个社区条目：摘要 + 成员实体 + 关键关系（含证据与锚点）。"""
     lines: list[str] = [
-        f"# 社区 {community_id:04d}",
+        f"# {entry_fallback_title(community_id)}",
         "",
         "## 摘要",
         "",
@@ -119,10 +138,5 @@ def write_wiki(
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    try:
-        tmp_path.write_text(content, encoding="utf-8")
-        os.replace(tmp_path, path)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    """单文件写入经共享原子写单点（目录换装的 staging 逻辑仍在本模块）。"""
+    atomic_write_text(path, content)

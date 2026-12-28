@@ -15,6 +15,13 @@ from siku.qa.models import (
     MAX_TOP_K,
 )
 from siku.retrieve.models import SearchOptions
+from siku.sync.registry import SyncSource
+
+
+def _validate_rank_pair(top_k: int, candidate_k: int) -> None:
+    """top_k 与 candidate_k 的跨字段约束（Search/Ask 两请求共用一份）。"""
+    if top_k > candidate_k:
+        raise ValueError("top_k must not exceed candidate_k")
 
 
 class ErrorResponse(BaseModel):
@@ -48,8 +55,7 @@ class SearchRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_rank_limits(self) -> SearchRequest:
-        if self.top_k > self.candidate_k:
-            raise ValueError("top_k must not exceed candidate_k")
+        _validate_rank_pair(self.top_k, self.candidate_k)
         return self
 
 
@@ -82,8 +88,7 @@ class AskRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_rank_limits(self) -> AskRequest:
-        if self.top_k > self.candidate_k:
-            raise ValueError("top_k must not exceed candidate_k")
+        _validate_rank_pair(self.top_k, self.candidate_k)
         return self
 
 
@@ -264,15 +269,7 @@ class LibrarySourceResponse(BaseModel):
     source_id: str | None = None
     # 仅无同步登记引用的手动来源为 true；客户端不得从路径推断
     removable: bool = False
-    ingest_status: Literal[
-        "ingested",
-        "stale",
-        "pending",
-        "ignored",
-        "missing",
-        "superseded",
-        "removing",
-    ]
+    ingest_status: IngestStatus
     index_status: Literal["indexed", "stale", "missing"]
     # 来源目录的上游路径；手动导入条目为 null。
     origin_path: str | None = None
@@ -287,6 +284,16 @@ JobKind = Literal["ingest", "rebuild", "scan", "purge", "remove"]
 JobState = Literal["running", "succeeded", "failed", "cancelled"]
 JobPhase = Literal["scanning", "ingesting", "purging", "indexing"]
 ItemStatus = Literal["created", "updated", "skipped", "ignored", "failed", "removed"]
+# 资料库清单的摄取状态词表（与 library_view 的推导口径共用同一份字面量集）
+IngestStatus = Literal[
+    "ingested",
+    "stale",
+    "pending",
+    "ignored",
+    "missing",
+    "superseded",
+    "removing",
+]
 
 
 class LibraryJobItemResponse(BaseModel):
@@ -327,6 +334,17 @@ class LibrarySourceInfo(BaseModel):
     enabled: bool
     created_at: str
     last_scan_at: str | None
+
+    @classmethod
+    def from_source(cls, source: SyncSource) -> LibrarySourceInfo:
+        """登记行 → 掩码视图；字段映射单点（清单/创建/启停三端点共用）。"""
+        return cls(
+            id=source.id,
+            path=source.path,
+            enabled=source.enabled,
+            created_at=source.created_at,
+            last_scan_at=source.last_scan_at,
+        )
 
 
 class LibrarySourcesResponse(BaseModel):

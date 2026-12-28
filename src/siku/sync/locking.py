@@ -54,8 +54,8 @@ def library_write_lock(vault: Path, *, timeout: float = 0.0) -> Iterator[None]:
         lock.release()
 
 
-# 各消费面写命令的锁等待上限：正常交接够用，真冲突时快速报忙。
-# CLI、MCP、HTTP 三面同值；忙文案与忙码分面定义，但语义同源。
+# CLI/MCP 面写命令的锁等待上限：正常交接够用，真冲突时快速报忙。
+# HTTP 面单独定义更短的 api.http_help.HTTP_WRITE_LOCK_TIMEOUT_SECS（1.0s，请求不能长等）。
 WRITE_LOCK_TIMEOUT_SECS = 2.0
 
 
@@ -69,4 +69,25 @@ def library_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
     with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
         if data_dir is not None:
             ensure_library_writable(data_dir, SyncRegistry(library_db_path(data_dir)))
+        yield
+
+
+@contextmanager
+def library_write_guard_for(
+    vault: Path,
+    *,
+    target_vault: Path,
+    data_dir: Path,
+    registry: SyncRegistry,
+    timeout: float,
+) -> Iterator[None]:
+    """写目标可被请求改写的入口守卫（HTTP 面）：锁 + 按实际写入目标的清理态检查。
+
+    与 :func:`library_write_guard` 的差别：vault/data_dir 可能随请求参数指向隔离目标
+    （测试与开发场景），此时不拦清理态检查；写入管理库（target_vault 即应用 vault）
+    则先完成中断的移除恢复，与任务槽 ``_recover_before_write`` 同口径。
+    """
+    with library_write_lock(target_vault, timeout=timeout):
+        if target_vault == vault:
+            ensure_library_writable(data_dir, registry)
         yield

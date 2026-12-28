@@ -10,7 +10,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from siku.graph.cache import ExtractionCache
-from siku.graph.community import SummaryIdentity, internal_relation_triples, summary_cache_key
+from siku.graph.community import (
+    SummaryIdentity,
+    internal_relation_triples,
+    internal_relations,
+    summary_cache_key,
+)
 from siku.graph.errors import GraphArtifactsStaleError
 from siku.graph.models import Community, Entity, Relation
 from siku.graph.store import cache_file_path, load_graph
@@ -51,11 +56,8 @@ def _community_entry(
         for entity_id in community.member_entity_ids
         if entity_id in entity_by_id
     ]
-    internal_relations = [
-        relation
-        for relation in relations
-        if relation.source_entity_id in member_ids and relation.target_entity_id in member_ids
-    ]
+    # 内部关系谓词单点（graph.community.internal_relations）；摘要与缓存键共用同一份过滤。
+    internal = internal_relations(relations, member_ids)
     # 用同一函数现算缓存键；摘要器身份与图谱构建时不一致就报过期，禁止复用旧缓存。
     triples = internal_relation_triples(relations, member_ids)
     identity = SummaryIdentity(
@@ -79,7 +81,7 @@ def _community_entry(
             community.community_id,
             summarizer.model_id,
         )
-        summary = summarizer.summarize(tuple(members), tuple(internal_relations))
+        summary = summarizer.summarize(tuple(members), tuple(internal))
         stats.llm_calls += 1
         # 只缓存成功摘要：失败剧本绝不留下空摘要
         cache.put_summary(community.summary_cache_key, summary)
@@ -88,9 +90,9 @@ def _community_entry(
         community_id=community.community_id,
         summary=summary,
         members=members,
-        relations=internal_relations,
+        relations=internal,
     )
-    return file_name, rendered, len(members), len(internal_relations)
+    return file_name, rendered, len(members), len(internal)
 
 
 def generate_wiki(data_dir: Path, summarizer: Summarizer) -> WikiResult:

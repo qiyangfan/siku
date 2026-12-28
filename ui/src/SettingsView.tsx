@@ -5,7 +5,6 @@ import {
   Checkbox,
   Fieldset,
   Group,
-  Loader,
   NativeSelect,
   PasswordInput,
   Radio,
@@ -13,6 +12,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import {
+  ApiErrorCode,
   connectionFallback,
   getSettings,
   isApiError,
@@ -24,6 +24,7 @@ import {
   type SettingsTestPayload,
   updateSettings,
 } from "./api";
+import { LoadingLine, RetryCard } from "./async-gate";
 import { invalidTokenText } from "./readiness-text";
 import {
   BLANK_CHANNEL_VIEW,
@@ -484,23 +485,12 @@ export function SettingsView({
 
   if (loadError !== null && !blankFormConfirmed) {
     return (
-      <Alert
-        className="status-card"
-        color="red"
-        role="alert"
+      <RetryCard
         title="设置读取失败"
-      >
-        <p>{loadError}</p>
-        <Group gap="sm">
-          <Button
-            type="button"
-            className="button-secondary"
-            variant="default"
-            onClick={() => void load()}
-          >
-            重试读取
-          </Button>
-          {loadErrorCode === "invalid_config_file" && (
+        message={loadError}
+        onRetry={() => void load()}
+        extraActions={
+          loadErrorCode === ApiErrorCode.invalidConfigFile ? (
             // 破坏性动作以按钮文案本身完成告知：唯一作用是放弃文件层、以空配置重填
             <Button
               type="button"
@@ -510,24 +500,14 @@ export function SettingsView({
             >
               确认以空配置覆盖本机配置文件并重新填写
             </Button>
-          )}
-        </Group>
-      </Alert>
+          ) : undefined
+        }
+      />
     );
   }
 
   if (views === null && !blankFormConfirmed) {
-    return (
-      <Group
-        className="settings-loading"
-        role="status"
-        aria-live="polite"
-        gap="sm"
-      >
-        <Loader size="sm" />
-        正在读取设置…
-      </Group>
-    );
+    return <LoadingLine label="正在读取设置…" />;
   }
 
   return (

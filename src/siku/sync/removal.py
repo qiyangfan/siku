@@ -18,7 +18,7 @@ from siku.retrieve.reduction import (
     remove_staged_reduction,
 )
 from siku.sync.registry import USER_REMOVED_REASON, SyncRegistry
-from siku.sync.vault_layout import doc_files, quarantine_files
+from siku.vault_layout import doc_files, quarantine_files
 from siku.wiki.render import wiki_dir_path
 
 logger = logging.getLogger(__name__)

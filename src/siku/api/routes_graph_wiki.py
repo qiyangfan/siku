@@ -7,8 +7,6 @@ application.state；不 import 应用工厂，避免循环导入。
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
-from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated
 
@@ -16,8 +14,12 @@ from fastapi import FastAPI, Query
 from fastapi.responses import JSONResponse
 
 from siku.api.http_help import (
+    HTTP_WRITE_LOCK_TIMEOUT_SECS,
     LIBRARY_BUSY_RESPONSE,
-    WRITE_LOCK_TIMEOUT_SECS,
+    GraphBuilder,
+    GraphExtractorFactory,
+    SummarizerFactory,
+    WikiGenerator,
     error_response,
     log_and_map,
 )
@@ -31,7 +33,6 @@ from siku.api.models import (
     GraphSubgraphResponse,
     WikiEntriesResponse,
     WikiEntryDetailResponse,
-    WikiEntrySummaryResponse,
     WikiRequest,
     WikiResponse,
 )
@@ -45,18 +46,18 @@ from siku.api.reading import (
 )
 from siku.graph.community import SummaryIdentity
 from siku.graph.models import GraphExtractor
-from siku.graph.service import GraphBuildResult
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard_for
 from siku.sync.registry import SyncRegistry
-from siku.sync.removal import ensure_library_writable
-from siku.wiki.service import WikiResult
 from siku.wiki.summarizer import Summarizer
 
 logger = logging.getLogger(__name__)
 
-# 与 app.py 的别名同型；本地重声明避免 import 应用工厂（循环导入）。
-GraphBuilder = Callable[..., GraphBuildResult]
-WikiGenerator = Callable[[Path, Summarizer], WikiResult]
+# 图谱查询面的界限（HTTP Query 与 MCP Field 两入口同值，单点声明防漂移）。
+GRAPH_SEARCH_DEFAULT_LIMIT = 20
+GRAPH_SEARCH_MAX_LIMIT = 100
+GRAPH_NEIGHBORS_DEFAULT_LIMIT = 50
+GRAPH_NEIGHBORS_MAX_LIMIT = 200
+GRAPH_NEIGHBORS_MAX_DEPTH = 2
 
 
 def register_graph_wiki_routes(
@@ -64,10 +65,10 @@ def register_graph_wiki_routes(
     *,
     vault: Path,
     data_dir: Path,
-    graph_extractor_factory: Callable[[], GraphExtractor],
+    graph_extractor_factory: GraphExtractorFactory,
     graph_builder: GraphBuilder,
     wiki_generator: WikiGenerator,
-    summarizer_factory: Callable[[], Summarizer],
+    summarizer_factory: SummarizerFactory,
     api_key_env: str,
     sync_registry: SyncRegistry,
 ) -> None:
@@ -101,10 +102,10 @@ def _register_graph_build(
     *,
     vault: Path,
     data_dir: Path,
-    graph_extractor_factory: Callable[[], GraphExtractor],
+    graph_extractor_factory: GraphExtractorFactory,
     graph_builder: GraphBuilder,
     wiki_generator: WikiGenerator,
-    summarizer_factory: Callable[[], Summarizer],
+    summarizer_factory: SummarizerFactory,
     api_key_env: str,
     sync_registry: SyncRegistry,
 ) -> None:
@@ -118,11 +119,14 @@ def _register_graph_build(
         try:
             configured_extractor = graph_extractor_factory()
             extractor = configured_extractor
-            # 图谱构建与移除、摄取共用写锁，避免发布已移除内容。
-            with library_write_lock(target_vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
-                if target_vault == vault:
-                    # 清理态检查跟随本次实际写入的 data_dir（可能与默认不同）。
-                    ensure_library_writable(target_data_dir, sync_registry)
+            # 图谱构建与移除、摄取共用写锁与中断移除恢复（统一守卫）。
+            with library_write_guard_for(
+                vault,
+                target_vault=target_vault,
+                data_dir=target_data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
                 result = graph_builder(
                     target_vault,
                     target_data_dir,
@@ -162,6 +166,9 @@ def _register_graph_build(
             ),
         )
 
+    # HTTP 面不随图谱构建顺带生成 wiki（与 CLI 面的分叉见 graph-wiki spec「空语料的
+    # 两面行为」）：`empty_corpus` 经响应字段返回，由客户端（WikiView 两段式引导）决策。
+
 
 def _register_graph_views(
     application: FastAPI,
@@ -173,7 +180,7 @@ def _register_graph_views(
     def graph_stats_view() -> GraphStatsResponse | JSONResponse:
         """读取节点、边与社区计数及类型分布。"""
         try:
-            stats = graph_stats(data_dir)
+            return graph_stats(data_dir)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -182,7 +189,6 @@ def _register_graph_views(
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return GraphStatsResponse(**asdict(stats))
 
     @application.get("/api/graph/overview", response_model=GraphSubgraphResponse)
     def graph_overview_view(
@@ -190,7 +196,7 @@ def _register_graph_views(
     ) -> GraphSubgraphResponse | JSONResponse:
         """返回度数最高的 N 个节点及它们之间的边；超限时标记截断。"""
         try:
-            subgraph = graph_overview(data_dir, limit=limit)
+            return graph_overview(data_dir, limit=limit)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -199,18 +205,17 @@ def _register_graph_views(
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return GraphSubgraphResponse(**asdict(subgraph))
 
     @application.get("/api/graph/search", response_model=GraphSearchResponse)
     def graph_search_view(
         q: Annotated[str, Query(min_length=1)],
-        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        limit: Annotated[int, Query(ge=1, le=GRAPH_SEARCH_MAX_LIMIT)] = GRAPH_SEARCH_DEFAULT_LIMIT,
     ) -> GraphSearchResponse | JSONResponse:
         """按名称大小写不敏感包含匹配搜索实体，按度数降序，超限时标记截断。"""
         if not q.strip():
             return error_response(422, "invalid_request", "请求参数无效，请检查后重试。")
         try:
-            subgraph = graph_search(data_dir, query=q, limit=limit)
+            return graph_search(data_dir, query=q, limit=limit)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -219,17 +224,18 @@ def _register_graph_views(
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return GraphSearchResponse(**asdict(subgraph))
 
     @application.get("/api/graph/neighbors/{entity_id}", response_model=GraphSubgraphResponse)
     def graph_neighbors_view(
         entity_id: str,
-        limit: Annotated[int, Query(ge=1, le=200)] = 50,
-        depth: Annotated[int, Query(ge=1, le=2)] = 1,
+        limit: Annotated[
+            int, Query(ge=1, le=GRAPH_NEIGHBORS_MAX_LIMIT)
+        ] = GRAPH_NEIGHBORS_DEFAULT_LIMIT,
+        depth: Annotated[int, Query(ge=1, le=GRAPH_NEIGHBORS_MAX_DEPTH)] = 1,
     ) -> GraphSubgraphResponse | JSONResponse:
         """返回中心节点的有界 BFS 邻域；节点数超限时标记截断。"""
         try:
-            subgraph = graph_neighbors(data_dir, entity_id, limit=limit, depth=depth)
+            return graph_neighbors(data_dir, entity_id, limit=limit, depth=depth)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -238,7 +244,6 @@ def _register_graph_views(
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return GraphSubgraphResponse(**asdict(subgraph))
 
 
 def _register_wiki_build(
@@ -247,23 +252,25 @@ def _register_wiki_build(
     vault: Path,
     data_dir: Path,
     wiki_generator: WikiGenerator,
-    summarizer_factory: Callable[[], Summarizer],
+    summarizer_factory: SummarizerFactory,
     api_key_env: str,
     sync_registry: SyncRegistry,
 ) -> None:
-    """注册 wiki 生成路由（写盘面）。"""
-
     @application.post("/api/wiki", response_model=WikiResponse)
     def wiki(request: WikiRequest) -> WikiResponse | JSONResponse:
         target_data_dir = request.data_dir or data_dir
         summarizer: Summarizer | None = None
         try:
             summarizer = summarizer_factory()
-            # wiki 写盘与移除共用写锁，避免复活已移除内容。
-            with library_write_lock(vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
-                if target_data_dir == data_dir:
-                    # 清理态检查跟随本次实际写入的 data_dir（自定义目录不拦）。
-                    ensure_library_writable(data_dir, sync_registry)
+            # wiki 写盘与移除共用写锁与中断移除恢复（统一守卫，清理态跟随实际写入的
+            # data_dir；隔离目标不拦）。
+            with library_write_guard_for(
+                vault,
+                target_vault=vault,
+                data_dir=target_data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
                 result = wiki_generator(target_data_dir, summarizer)
         except LibraryWriteBusyError:
             # 资源由 finally 统一关闭，这里只转错误响应。
@@ -303,15 +310,13 @@ def _register_wiki_views(application: FastAPI, *, data_dir: Path, api_key_env: s
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return WikiEntriesResponse(
-            entries=[WikiEntrySummaryResponse(**asdict(entry)) for entry in entries]
-        )
+        return WikiEntriesResponse(entries=entries)
 
     @application.get("/api/wiki/entries/{community_id}", response_model=WikiEntryDetailResponse)
     def wiki_entry_view(community_id: int) -> WikiEntryDetailResponse | JSONResponse:
         """读取单条 wiki 的 Markdown 与时效元数据。"""
         try:
-            entry = read_wiki_entry(data_dir, community_id)
+            return read_wiki_entry(data_dir, community_id)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -320,4 +325,3 @@ def _register_wiki_views(application: FastAPI, *, data_dir: Path, api_key_env: s
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return WikiEntryDetailResponse(**asdict(entry))

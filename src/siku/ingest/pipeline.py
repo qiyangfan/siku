@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import shutil
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +21,13 @@ from siku.extractors import (
     extractor_registry,
     legacy_office_target,
 )
+from siku.files import atomic_copy_file, atomic_write_text
 from siku.hashing import sha256_of
+from siku.vault_layout import (
+    ATTACHMENTS_DIR_NAME,
+    NOTES_DIR_NAME,
+    SOURCE_ID_SHORT_LEN,
+)
 
 Status = Literal["created", "updated", "skipped"]
 
@@ -100,8 +104,8 @@ class IngestReport:
 
 
 def _source_id(path: Path) -> str:
-    """文档路径的稳定短标识；-- 后缀嵌入附件与投影文件名（sync.service 同约定）。"""
-    return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:12]
+    """文档路径的稳定短标识；-- 后缀嵌入附件与投影文件名（vault_layout 同约定）。"""
+    return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:SOURCE_ID_SHORT_LEN]
 
 
 def _artifact_stem(path: Path) -> str:
@@ -180,24 +184,18 @@ def _render_note(
 
 
 def _write_atomically(path: Path, content: str) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    if temporary.is_symlink():
-        raise OSError(f"Refusing to overwrite symlink: {temporary}")
-    temporary.write_text(content, encoding="utf-8")
-    os.replace(temporary, path)
+    """投影写入经共享原子写单点（同目录临时文件 + ``os.replace``）。"""
+    atomic_write_text(path, content)
 
 
 def _copy_atomically(source: Path, target: Path) -> None:
-    temporary = target.with_name(f".{target.name}.tmp")
-    if temporary.is_symlink():
-        raise OSError(f"Refusing to overwrite symlink: {temporary}")
-    shutil.copy2(source, temporary)
-    os.replace(temporary, target)
+    """附件复制（保留元数据）经共享原子复制单点落盘。"""
+    atomic_copy_file(source, target)
 
 
 @dataclass(frozen=True)
 class _VaultLayout:
-    """单次摄取用到的 vault 子目录，创建后复用。"""
+    """单次摄取用到的 vault 子目录，创建后复用（目录名常量以 vault_layout 为唯一来源）。"""
 
     attachments: Path
     notes: Path
@@ -206,7 +204,7 @@ class _VaultLayout:
 def _prepare_vault(vault_path: Path) -> _VaultLayout:
     """确保 vault 的附件与笔记子目录存在。"""
     try:
-        layout = _VaultLayout(vault_path / "attachments", vault_path / "notes")
+        layout = _VaultLayout(vault_path / ATTACHMENTS_DIR_NAME, vault_path / NOTES_DIR_NAME)
         layout.attachments.mkdir(parents=True, exist_ok=True)
         layout.notes.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

@@ -22,7 +22,7 @@ from siku.model_supply import (
     ProtocolConfigError,
     ResolvedChannel,
     build_embedding_provider,
-    build_reranker_provider,
+    build_reranker_optional,
     resolve_embedding_channel,
     resolve_llm_channel,
     resolve_rerank_channel,
@@ -49,16 +49,11 @@ def embedding_component(
 def reranker_component(
     reranker_mode: RerankerMode | None, cli_values: ChannelValues
 ) -> tuple[ResolvedChannel | None, RerankerProvider | None]:
-    """解析并装配 rerank 通道；mode=api 且通道不可用时报错，未指定模式时按 none 处理。"""
+    """解析并装配 rerank 通道；模式语义是 :func:`model_supply.build_reranker_optional`
+    单点策略的 CLI 映射（mode=api 即 strict，缺省/none 即兜底），不在本层另写口径。"""
     if reranker_mode is RerankerMode.NONE:
         return None, None
-    try:
-        channel = resolve_rerank_channel(cli_values)
-    except ModelNotAvailableError:
-        if reranker_mode is RerankerMode.API:
-            raise
-        return None, None
-    return channel, build_reranker_provider(channel)
+    return build_reranker_optional(cli_values, strict=reranker_mode is RerankerMode.API)
 
 
 def rerank_mode_text(reranker: RerankerProvider | None) -> str:

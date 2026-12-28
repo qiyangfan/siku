@@ -11,11 +11,13 @@ import {
   type WikiEntries,
   type WikiEntryDetail,
 } from "./api";
-import { handleMarkdownClick, renderMarkdown } from "./markdown";
+import { ApiErrorCode } from "./api";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { useAskReadiness } from "./use-ask-readiness";
 import { formatDateTime } from "./datetime";
-import { LoadingLine, RetryCard } from "./async-gate";
+import { LoadingLine, RefreshFailureHint, RetryCard } from "./async-gate";
+import { DetailBackButton, DetailEmptyHint, MarkdownBody } from "./detail-pane";
+import { listItemClass } from "./use-detail-resource";
 import { useSequencedAsync } from "./use-sequenced-async";
 import { useDetailResource } from "./use-detail-resource";
 
@@ -23,8 +25,8 @@ import { useDetailResource } from "./use-detail-resource";
 function isGraphMissingCode(caught: unknown): boolean {
   return (
     isApiError(caught) &&
-    (caught.code === "graph_artifacts_missing" ||
-      caught.code === "graph_missing")
+    (caught.code === ApiErrorCode.graphArtifactsMissing ||
+      caught.code === ApiErrorCode.graphMissing)
   );
 }
 
@@ -102,22 +104,11 @@ function WikiMissingState({
           </Alert>
         )}
         {/* 生成成功但清单刷新失败（loadListing 内部吞错）不得静默 */}
-        {loadError !== null && (
-          <Alert color="red" role="alert">
-            {loadError}
-          </Alert>
-        )}
-        {loadError !== null && (
-          <Button
-            variant="default"
-            type="button"
-            className="button-secondary"
-            disabled={flowBusy}
-            onClick={onRetry}
-          >
-            重试读取
-          </Button>
-        )}
+        <RefreshFailureHint
+          message={loadError}
+          disabled={flowBusy}
+          onRetry={onRetry}
+        />
         {graphMissingKnown ? (
           <Button type="button" disabled={flowBusy} onClick={onBuildGraph}>
             {flow.phase === "idle" ? "构建图谱" : flowBusyLabel[flow.phase]}
@@ -147,15 +138,7 @@ function WikiDetailPane({
 }) {
   return (
     <div className="wiki-pane wiki-detail-pane">
-      <Button
-        type="button"
-        variant="subtle"
-        className="mobile-back"
-        aria-label="返回 wiki 列表"
-        onClick={onBack}
-      >
-        ← 返回 wiki 列表
-      </Button>
+      <DetailBackButton label="返回 wiki 列表" onClick={onBack} />
       {loadingDetail && <LoadingLine label="正在加载条目…" />}
       {detailError !== null && (
         <Alert
@@ -183,29 +166,13 @@ function WikiDetailPane({
               图谱更新后可点击「重新生成 wiki」刷新总目
             </p>
           </header>
-          {/* 点击委托给内容中的链接；键盘 Enter 同样触发 click 冒泡，容器本身不可交互 */}
-          {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions */}
-          <div
-            className="markdown-body"
-            onClick={handleMarkdownClick}
-            // 内容经 renderMarkdown（DOMPurify 清洗）产出安全只读 HTML，
-            // 链接导航经 handleMarkdownClick 拦截（只读视图不跳转）
-            // eslint-disable-next-line @eslint-react/dom-no-dangerously-set-innerhtml -- 上游 DOMPurify 已清洗
-            dangerouslySetInnerHTML={{
-              __html: renderMarkdown(selected.content),
-            }}
-          />
+          <MarkdownBody content={selected.content} />
         </Paper>
       )}
       {!loadingDetail && selected === null && detailError === null && (
-        <Alert
-          className="library-empty"
-          color="gray"
-          role="note"
-          title="从左侧选择一个条目"
-        >
+        <DetailEmptyHint title="从左侧选择一个条目">
           <p>条目按社区编号排列，汇总该社区实体的摘要与关键关系。</p>
-        </Alert>
+        </DetailEmptyHint>
       )}
     </div>
   );
@@ -229,6 +196,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
   const buildSeq = useSequencedAsync();
   const entryResource = useDetailResource(getWikiEntry, connectionFallback);
   const selected = entryResource.selected;
+  const detailOpen = entryResource.open;
   const detailError = entryResource.error;
   const loadingDetail = entryResource.loading;
 
@@ -246,7 +214,7 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
       if (!listingSeq.isCurrent(seq)) {
         return;
       }
-      if (isApiError(caught) && caught.code === "wiki_missing") {
+      if (isApiError(caught) && caught.code === ApiErrorCode.wikiMissing) {
         setMissing(true);
       } else {
         setLoadError(connectionFallback(caught));
@@ -387,8 +355,6 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
     return <LoadingLine label="正在读取 wiki 条目…" />;
   }
 
-  const detailOpen = loadingDetail || selected !== null || detailError !== null;
-
   return (
     <Stack
       component="section"
@@ -476,14 +442,15 @@ export function WikiView({ onGoToSettings }: { onGoToSettings: () => void }) {
               <li key={entry.community_id}>
                 <Button
                   type="button"
-                  className={
-                    selected?.community_id === entry.community_id
-                      ? "wiki-item wiki-item-active"
-                      : "wiki-item"
-                  }
+                  className={listItemClass(
+                    "wiki-item",
+                    selected?.community_id === entry.community_id,
+                  )}
                   variant="subtle"
                   title={entry.title}
-                  onClick={() => void entryResource.open(entry.community_id)}
+                  onClick={() =>
+                    void entryResource.openDetail(entry.community_id)
+                  }
                 >
                   <span className="wiki-item-title">{entry.title}</span>
                   <span className="wiki-item-time">

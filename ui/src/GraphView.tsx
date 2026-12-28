@@ -19,8 +19,10 @@ import {
   type GraphStats,
   type GraphSubgraph,
 } from "./api";
+import { ApiErrorCode } from "./api";
 import { GraphCanvas } from "./GraphCanvas";
-import { LoadingLine, RetryCard } from "./async-gate";
+import { LoadingLine, RefreshFailureHint, RetryCard } from "./async-gate";
+import { useAsyncAction } from "./use-async-action";
 import { LlmReadinessHint } from "./LlmReadinessHint";
 import { useAskReadiness } from "./use-ask-readiness";
 import { useSequencedAsync } from "./use-sequenced-async";
@@ -92,9 +94,7 @@ export function GraphView({
   const [building, setBuilding] = useState(false);
   const [buildNote, setBuildNote] = useState<string | null>(null);
   const loadSeq = useSequencedAsync();
-  const searchSeq = useSequencedAsync();
-  const expandSeq = useSequencedAsync();
-  const buildSeq = useSequencedAsync();
+  const action = useAsyncAction();
 
   const loadGraph = useCallback(async () => {
     // loadSeq 为 hook 返回的稳定引用，无需进依赖数组
@@ -120,7 +120,7 @@ export function GraphView({
       if (!loadSeq.isCurrent(seq)) {
         return;
       }
-      if (isApiError(caught) && caught.code === "graph_missing") {
+      if (isApiError(caught) && caught.code === ApiErrorCode.graphMissing) {
         setMissing(true);
       } else {
         setLoadError(connectionFallback(caught));
@@ -138,62 +138,39 @@ export function GraphView({
     if (!query) {
       return;
     }
-    const seq = searchSeq.begin();
-    setSearching(true);
-    setActionError(null);
-    try {
-      const result = await searchGraphEntities(query, SEARCH_LIMIT);
-      if (!searchSeq.isCurrent(seq)) {
-        return;
-      }
-      setSearchResults(result.nodes);
-      setSearchTruncated(result.truncated);
-      setSearchTotal(result.total_nodes);
-    } catch (caught: unknown) {
-      if (!searchSeq.isCurrent(seq)) {
-        return;
-      }
-      setActionError(connectionFallback(caught));
-    } finally {
-      if (searchSeq.isCurrent(seq)) {
-        setSearching(false);
-      }
-    }
-  }, [searchQuery, searchSeq]);
+    await action.run({
+      setActive: setSearching,
+      clearError: () => setActionError(null),
+      onError: setActionError,
+      operation: () => searchGraphEntities(query, SEARCH_LIMIT),
+      onResult: (result) => {
+        setSearchResults(result.nodes);
+        setSearchTruncated(result.truncated);
+        setSearchTotal(result.total_nodes);
+      },
+    });
+  }, [action, searchQuery]);
 
   const expandNeighborhood = useCallback(
     async (node: GraphNode) => {
       if (model === null) {
         return;
       }
-      const seq = expandSeq.begin();
-      setExpanding(true);
-      setActionError(null);
-      try {
-        const subgraph = await getGraphNeighbors(
-          node.entity_id,
-          NEIGHBOR_LIMIT,
-          NEIGHBOR_DEPTH,
-        );
-        if (!expandSeq.isCurrent(seq)) {
-          return;
-        }
-        setModel((current) =>
-          current === null ? current : mergeSubgraph(current, subgraph),
-        );
-        setExpanded((current) => new Set(current).add(node.entity_id));
-      } catch (caught: unknown) {
-        if (!expandSeq.isCurrent(seq)) {
-          return;
-        }
-        setActionError(connectionFallback(caught));
-      } finally {
-        if (expandSeq.isCurrent(seq)) {
-          setExpanding(false);
-        }
-      }
+      await action.run({
+        setActive: setExpanding,
+        clearError: () => setActionError(null),
+        onError: setActionError,
+        operation: () =>
+          getGraphNeighbors(node.entity_id, NEIGHBOR_LIMIT, NEIGHBOR_DEPTH),
+        onResult: (subgraph) => {
+          setModel((current) =>
+            current === null ? current : mergeSubgraph(current, subgraph),
+          );
+          setExpanded((current) => new Set(current).add(node.entity_id));
+        },
+      });
     },
-    [model, expandSeq],
+    [model, action],
   );
 
   const truncated = model !== null && model.nodes.length < model.totalNodes;
@@ -201,36 +178,30 @@ export function GraphView({
   // 生成走服务端默认幂等缓存路径（等价 `siku graph` 默认行为）：
   // 未变语料零 LLM 调用；真实抽取可达分钟级，请求期不设前端超时
   const runBuild = useCallback(async () => {
-    const seq = buildSeq.begin();
-    setBuilding(true);
-    setActionError(null);
-    setBuildNote(null);
-    try {
-      const report = await buildGraph();
-      if (!buildSeq.isCurrent(seq)) {
-        return;
-      }
-      // 空语料也会落空产物，必须照常刷新，否则旧画布与磁盘不一致。
-      const warningSuffix =
-        report.warnings.length > 0 ? `，${report.warnings.length} 条告警` : "";
-      setBuildNote(
-        report.empty_corpus
-          ? "语料为空：图谱为空、无可展示内容；请先在「资料库」导入笔记。"
-          : `图谱已构建：${report.nodes} 个实体、${report.edges} 条关系、` +
-              `${report.communities} 个社区（LLM 调用 ${report.llm_calls} 次${warningSuffix}）。`,
-      );
-      await loadGraph();
-    } catch (caught: unknown) {
-      if (!buildSeq.isCurrent(seq)) {
-        return;
-      }
-      setActionError(connectionFallback(caught));
-    } finally {
-      if (buildSeq.isCurrent(seq)) {
-        setBuilding(false);
-      }
-    }
-  }, [loadGraph, buildSeq]);
+    await action.run({
+      setActive: setBuilding,
+      clearError: () => {
+        setActionError(null);
+        setBuildNote(null);
+      },
+      onError: setActionError,
+      operation: () => buildGraph(),
+      onResult: async (report) => {
+        // 空语料也会落空产物，必须照常刷新，否则旧画布与磁盘不一致。
+        const warningSuffix =
+          report.warnings.length > 0
+            ? `，${report.warnings.length} 条告警`
+            : "";
+        setBuildNote(
+          report.empty_corpus
+            ? "语料为空：图谱为空、无可展示内容；请先在「资料库」导入笔记。"
+            : `图谱已构建：${report.nodes} 个实体、${report.edges} 条关系、` +
+                `${report.communities} 个社区（LLM 调用 ${report.llm_calls} 次${warningSuffix}）。`,
+        );
+        await loadGraph();
+      },
+    });
+  }, [action, loadGraph]);
 
   const communityLegend = useMemo(() => {
     if (stats === null || stats.communities === 0) {
@@ -274,22 +245,11 @@ export function GraphView({
           )}
           {/* 构建成功但数据面刷新失败（loadGraph 内部吞错）不得静默：
               否则「尚未构建」卡与「已构建」note 同屏矛盾 */}
-          {loadError !== null && (
-            <Alert color="red" role="alert">
-              {loadError}
-            </Alert>
-          )}
-          {loadError !== null && (
-            <Button
-              variant="default"
-              type="button"
-              className="button-secondary"
-              disabled={building}
-              onClick={() => void loadGraph()}
-            >
-              重试读取
-            </Button>
-          )}
+          <RefreshFailureHint
+            message={loadError}
+            disabled={building}
+            onRetry={() => void loadGraph()}
+          />
           <Button
             type="button"
             disabled={building}

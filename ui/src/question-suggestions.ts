@@ -1,4 +1,5 @@
 import {
+  ApiErrorCode,
   getNote,
   getNotes,
   getWikiEntries,
@@ -238,7 +239,7 @@ function suggestionStateOf(
   const wikiNotGenerated =
     wikiResult.status === "rejected" &&
     isApiError(wikiResult.reason) &&
-    wikiResult.reason.code === "wiki_missing";
+    wikiResult.reason.code === ApiErrorCode.wikiMissing;
   const wikiIsEmpty =
     (wikiResult.status === "fulfilled" &&
       wikiEntriesOf(wikiResult).length === 0) ||

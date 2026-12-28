@@ -21,12 +21,20 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from siku import __version__
 from siku.api.http_help import (
+    HTTP_WRITE_LOCK_TIMEOUT_SECS,
     LIBRARY_BUSY_RESPONSE,
-    WRITE_LOCK_TIMEOUT_SECS,
+    AnswerProviderFactory,
+    GraphBuilder,
+    GraphExtractorFactory,
+    IndexRunner,
+    IngestHandler,
+    SearchServiceFactory,
+    SummarizerFactory,
+    WikiGenerator,
     error_response,
     log_and_map,
 )
-from siku.api.library import IndexRunner, LibraryJobManager, SyncScheduler
+from siku.api.library import LibraryJobManager, SyncScheduler
 from siku.api.library_view import AttachmentDigestCache
 from siku.api.messages import map_ask_error, map_domain_error, map_read_error
 from siku.api.models import (
@@ -40,7 +48,6 @@ from siku.api.models import (
     IngestResponse,
     NoteDetailResponse,
     NotesPageResponse,
-    NoteSummaryResponse,
     SearchRequest,
     SearchResponse,
     SearchResultResponse,
@@ -65,7 +72,6 @@ from siku.api.settings import (
 )
 from siku.extractors import suffix_whitelist
 from siku.graph.extractor import LlmGraphExtractor
-from siku.graph.models import GraphExtractor
 from siku.graph.providers import (
     DEFAULT_API_KEY_ENV,
     HttpxLlmProvider,
@@ -75,8 +81,8 @@ from siku.graph.refresh import (
     llm_extractor_factory,
     maybe_refresh_graph,
 )
-from siku.graph.service import GraphBuildResult, build_graph
-from siku.ingest import IngestReport, ingest_path
+from siku.graph.service import build_graph
+from siku.ingest import ingest_path
 from siku.model_supply import (
     ChannelValues,
     ModelSupplyConfig,
@@ -88,8 +94,7 @@ from siku.model_supply import (
     resolve_embedding_channel,
     save_config,
 )
-from siku.qa.providers import AnswerProvider
-from siku.qa.service import AnswerService
+from siku.qa.service import run_ask_entry
 from siku.retrieve.errors import (
     InvalidQueryError,
     ModelConfigFileError,
@@ -98,13 +103,12 @@ from siku.retrieve.errors import (
 from siku.retrieve.indexer import sync_index
 from siku.retrieve.models import IndexReport, SearchOptions, SearchResult
 from siku.retrieve.service import SearchService
-from siku.sync.locking import LibraryWriteBusyError, library_write_lock
+from siku.sync.locking import LibraryWriteBusyError, library_write_guard_for
 from siku.sync.registry import SyncRegistry, library_db_path
-from siku.sync.removal import ensure_library_writable
 from siku.sync.scanner import SourcePlan
 from siku.sync.service import ScanObserver, SyncService
-from siku.wiki.service import WikiResult, generate_wiki
-from siku.wiki.summarizer import CommunitySummarizer, Summarizer
+from siku.wiki.service import generate_wiki
+from siku.wiki.summarizer import CommunitySummarizer
 
 logger = logging.getLogger(__name__)
 
@@ -112,14 +116,6 @@ DEFAULT_VAULT = Path("vault")
 DEFAULT_DATA_DIR = Path("data")
 ALLOWED_CORS_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 SNAPSHOT_GENERATOR = "uv run python -m siku.api.contract --refresh"
-
-IngestHandler = Callable[[Path, Path], IngestReport]
-SearchServiceFactory = Callable[[Path], SearchService]
-GraphExtractorFactory = Callable[[], GraphExtractor]
-GraphBuilder = Callable[..., GraphBuildResult]
-SummarizerFactory = Callable[[], Summarizer]
-WikiGenerator = Callable[[Path, Summarizer], WikiResult]
-AnswerProviderFactory = Callable[[], AnswerProvider]
 
 
 def _supply_search_service(
@@ -257,6 +253,13 @@ def create_app(
         embedding=embedding_supply or ChannelValues(),
         rerank=rerank_supply or ChannelValues(),
     )
+    resolved_answer_provider_factory = answer_provider_factory or llm_providers
+    resolved_graph_extractor_factory = graph_extractor_factory or (
+        lambda: LlmGraphExtractor(provider=llm_providers())
+    )
+    resolved_summarizer_factory = summarizer_factory or (
+        lambda: CommunitySummarizer(provider=llm_providers())
+    )
 
     # 来源目录同步：注册表随应用持有，轮询调度线程由 lifespan 启停。
     sync_registry = SyncRegistry(library_db_path(data_dir))
@@ -317,28 +320,27 @@ def create_app(
         allow_headers=["*"],
     )
 
-    application.state.vault = vault
-    application.state.data_dir = data_dir
-    application.state.api_key_env = api_key_env
-    application.state.search_supply_cache = search_cache
-    application.state.ingest_handler = ingest_handler
     # 附件哈希缓存随应用生命周期存在。
     digest_cache = AttachmentDigestCache()
-    application.state.digest_cache = digest_cache
     # state 仅用于内省与测试：所有端点经注册期闭包引用同一批实例，请求期不读 state。
-    application.state.library_jobs = library_jobs
-    application.state.sync_registry = sync_registry
-    application.state.sync_service = sync_service
-    application.state.search_service_factory = resolved_search_factory
-    application.state.graph_extractor_factory = graph_extractor_factory or (
-        lambda: LlmGraphExtractor(provider=llm_providers())
+    _expose_state(
+        application,
+        vault=vault,
+        data_dir=data_dir,
+        api_key_env=api_key_env,
+        search_cache=search_cache,
+        ingest_handler=ingest_handler,
+        digest_cache=digest_cache,
+        library_jobs=library_jobs,
+        sync_registry=sync_registry,
+        sync_service=sync_service,
+        search_service_factory=resolved_search_factory,
+        graph_extractor_factory=resolved_graph_extractor_factory,
+        graph_builder=graph_builder,
+        summarizer_factory=resolved_summarizer_factory,
+        wiki_generator=wiki_generator,
+        answer_provider_factory=resolved_answer_provider_factory,
     )
-    application.state.graph_builder = graph_builder
-    application.state.summarizer_factory = summarizer_factory or (
-        lambda: CommunitySummarizer(provider=llm_providers())
-    )
-    application.state.wiki_generator = wiki_generator
-    application.state.answer_provider_factory = answer_provider_factory or llm_providers
 
     _register_error_handlers(application)
 
@@ -371,19 +373,17 @@ def create_app(
         vault=vault,
         data_dir=data_dir,
         search_service_factory=resolved_search_factory,
-        answer_provider_factory=answer_provider_factory or llm_providers,
+        answer_provider_factory=resolved_answer_provider_factory,
         api_key_env=api_key_env,
     )
     register_graph_wiki_routes(
         application,
         vault=vault,
         data_dir=data_dir,
-        graph_extractor_factory=graph_extractor_factory
-        or (lambda: LlmGraphExtractor(provider=llm_providers())),
+        graph_extractor_factory=resolved_graph_extractor_factory,
         graph_builder=graph_builder,
         wiki_generator=wiki_generator,
-        summarizer_factory=summarizer_factory
-        or (lambda: CommunitySummarizer(provider=llm_providers())),
+        summarizer_factory=resolved_summarizer_factory,
         api_key_env=api_key_env,
         sync_registry=sync_registry,
     )
@@ -401,6 +401,43 @@ def create_app(
 
     _install_openapi(application)
     return application
+
+
+def _expose_state(
+    application: FastAPI,
+    *,
+    vault: Path,
+    data_dir: Path,
+    api_key_env: str,
+    search_cache: _SearchSupplyCache | None,
+    ingest_handler: IngestHandler,
+    digest_cache: AttachmentDigestCache,
+    library_jobs: LibraryJobManager,
+    sync_registry: SyncRegistry,
+    sync_service: SyncService,
+    search_service_factory: SearchServiceFactory,
+    graph_extractor_factory: GraphExtractorFactory,
+    graph_builder: GraphBuilder,
+    summarizer_factory: SummarizerFactory,
+    wiki_generator: WikiGenerator,
+    answer_provider_factory: AnswerProviderFactory,
+) -> None:
+    """应用级实例挂载到 state（内省与测试入口；请求期一律走注册期闭包）。"""
+    application.state.vault = vault
+    application.state.data_dir = data_dir
+    application.state.api_key_env = api_key_env
+    application.state.search_supply_cache = search_cache
+    application.state.ingest_handler = ingest_handler
+    application.state.digest_cache = digest_cache
+    application.state.library_jobs = library_jobs
+    application.state.sync_registry = sync_registry
+    application.state.sync_service = sync_service
+    application.state.search_service_factory = search_service_factory
+    application.state.graph_extractor_factory = graph_extractor_factory
+    application.state.graph_builder = graph_builder
+    application.state.summarizer_factory = summarizer_factory
+    application.state.wiki_generator = wiki_generator
+    application.state.answer_provider_factory = answer_provider_factory
 
 
 def _register_error_handlers(application: FastAPI) -> None:
@@ -439,19 +476,8 @@ def _register_error_handlers(application: FastAPI) -> None:
 
 
 def _search_result_response(result: SearchResult) -> SearchResultResponse:
-    """检索命中 → API 响应；JSON 保持扁平字段（citation 只在内核内部结构化）。"""
-    return SearchResultResponse(
-        chunk_id=result.chunk_id,
-        source_name=result.citation.source_name,
-        note_path=result.citation.note_path,
-        source_hash=result.citation.source_hash,
-        anchor=result.citation.anchor,
-        text=result.text,
-        bm25_score=result.bm25_score,
-        vector_score=result.vector_score,
-        hybrid_score=result.hybrid_score,
-        rerank_score=result.rerank_score,
-    )
+    """检索命中 → API 响应；字段表复用内核 to_payload 单点（JSON 键序即对外契约）。"""
+    return SearchResultResponse.model_validate(result.to_payload())
 
 
 def _register_core_routes(
@@ -491,7 +517,7 @@ def _register_notes_routes(application: FastAPI, *, vault: Path, api_key_env: st
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
         return NotesPageResponse(
-            notes=[NoteSummaryResponse(**asdict(note)) for note in notes],
+            notes=notes,
             total=total,
             page=page,
             page_size=page_size,
@@ -501,7 +527,7 @@ def _register_notes_routes(application: FastAPI, *, vault: Path, api_key_env: st
     def note_detail_view(source_id: str) -> NoteDetailResponse | JSONResponse:
         """读取单篇投影的 Markdown 全文（不含 frontmatter）与区块锚点。"""
         try:
-            detail = read_note_detail(vault, source_id)
+            return read_note_detail(vault, source_id)
         except Exception as exc:
             return log_and_map(
                 logger,
@@ -510,7 +536,6 @@ def _register_notes_routes(application: FastAPI, *, vault: Path, api_key_env: st
                 api_key_env=api_key_env,
                 mapper=lambda e: map_read_error(e, api_key_env=api_key_env),
             )
-        return NoteDetailResponse(**asdict(detail))
 
 
 def _register_ingest_route(
@@ -526,10 +551,15 @@ def _register_ingest_route(
     def ingest(request: IngestRequest) -> IngestResponse | JSONResponse:
         target_vault = request.vault or vault
         try:
-            # 摄取与资料库任务共享跨进程写锁；仅应用自身 vault 需要检查清理态。
-            with library_write_lock(target_vault, timeout=WRITE_LOCK_TIMEOUT_SECS):
-                if target_vault == vault:
-                    ensure_library_writable(data_dir, sync_registry)
+            # 摄取与资料库任务共享跨进程写锁与中断移除恢复（统一守卫）；
+            # 隔离目标（自定义 vault）不拦清理态检查。
+            with library_write_guard_for(
+                vault,
+                target_vault=target_vault,
+                data_dir=data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
                 report = ingest_handler(request.source, target_vault)
         except LibraryWriteBusyError:
             return error_response(*LIBRARY_BUSY_RESPONSE)
@@ -571,16 +601,18 @@ def _register_retrieval_routes(
     @application.post("/api/ask", response_model=AskResponse)
     def ask(request: AskRequest) -> AskResponse | JSONResponse:
         request_id = str(uuid4())
-        provider: AnswerProvider | None = None
         logger.info("API ask started: request_id=%s", request_id)
         try:
-            configured_provider = answer_provider_factory()
-            provider = configured_provider
-            service = AnswerService(search_service_factory(data_dir), configured_provider)
-            result = service.ask(
-                request.question,
+            result = run_ask_entry(
+                answer_provider_factory=answer_provider_factory,
+                search_service_factory=lambda: search_service_factory(data_dir),
+                close_search_service=False,
+                question=request.question,
                 top_k=request.top_k,
                 candidate_k=request.candidate_k,
+                request_id=request_id,
+                log_scope="API ask",
+                log=logger,
             )
         except Exception as exc:
             return log_and_map(
@@ -590,15 +622,6 @@ def _register_retrieval_routes(
                 api_key_env=api_key_env,
                 mapper=lambda e: map_ask_error(e, api_key_env=api_key_env),
             )
-        finally:
-            if provider is not None:
-                provider.close()
-        logger.info(
-            "API ask completed: request_id=%s result_count=%d insufficient_evidence=%s",
-            request_id,
-            result.retrieval.result_count,
-            result.insufficient_evidence,
-        )
         return AskResponse(
             request_id=request_id,
             question=request.question.strip(),

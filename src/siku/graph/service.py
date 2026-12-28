@@ -36,7 +36,7 @@ from siku.graph.store import cache_file_path, save_graph
 from siku.retrieve.errors import NotesDirMissingError
 from siku.retrieve.models import ChunkRecord
 from siku.retrieve.notes_reader import read_note
-from siku.sync.vault_layout import NOTES_DIR_NAME
+from siku.vault_layout import NOTES_DIR_NAME
 
 logger = logging.getLogger(__name__)
 
