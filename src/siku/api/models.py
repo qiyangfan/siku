@@ -16,6 +16,7 @@ from siku.qa.models import (
 )
 from siku.retrieve.models import SearchOptions
 from siku.sync.registry import SyncSource
+from siku.vault_layout import SOURCE_ID_PATTERN
 
 
 def _validate_rank_pair(top_k: int, candidate_k: int) -> None:
@@ -397,7 +398,7 @@ class LibraryPurgeRequest(BaseModel):
 class LibraryRemoveRequest(BaseModel):
     """按来源 ID 确认移除；不接受文件路径。"""
 
-    source_id: str
+    source_id: str = Field(pattern=SOURCE_ID_PATTERN)
     confirm: bool = False
 
 

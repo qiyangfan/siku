@@ -177,6 +177,13 @@ impl SidecarRegistry {
         self.process.take()
     }
 
+    fn take_previous_if_current(&mut self, generation: u64) -> Result<Option<SidecarProcess>, ()> {
+        if !self.is_current(generation) {
+            return Err(());
+        }
+        Ok(self.take_previous(generation))
+    }
+
     fn take_generation(&mut self, generation: u64) -> Option<SidecarProcess> {
         if !self.is_current(generation)
             || self
@@ -522,37 +529,31 @@ fn emit_startup_event(app: &tauri::AppHandle, generation: u64, event: StartupEve
     true
 }
 
-/// 锁内取走待回收的 sidecar：`previous_only` 走 `take_previous` 并要求代际有效
-/// （重试/退出兜底语义：无进程也算成功）；否则走 `take_generation`——容忍代际
-/// 已失效的取走，避免旧监视器误杀用户已重新启动的进程。
-fn take_stoppable_sidecar(
-    app: &tauri::AppHandle,
-    generation: u64,
-    previous_only: bool,
-) -> Option<SidecarProcess> {
+/// 锁内取走指定代际的 sidecar；旧代际不会拿走新进程。
+fn take_stoppable_sidecar(app: &tauri::AppHandle, generation: u64) -> Option<SidecarProcess> {
     let state = app.state::<SidecarState>();
     let mut registry = lock_unpoisoned(&state.registry);
-    if previous_only {
-        if !registry.is_current(generation) {
-            return None;
-        }
-        registry.take_previous(generation)
-    } else {
-        registry.take_generation(generation)
-    }
+    registry.take_generation(generation)
 }
 
-/// 仅回收仍登记在有效启动代际中的 sidecar；代际有效即成功（无进程也算成功）。
+/// 回收本轮之前的 sidecar；当前代际没有旧进程也算成功，代际失效则停止本轮启动。
 fn stop_previous_sidecar(app: &tauri::AppHandle, generation: u64) -> bool {
-    if let Some(process) = take_stoppable_sidecar(app, generation, true) {
-        terminate_sidecar(process);
+    let state = app.state::<SidecarState>();
+    let previous = {
+        let mut registry = lock_unpoisoned(&state.registry);
+        registry.take_previous_if_current(generation)
+    };
+    match previous {
+        Ok(Some(process)) => terminate_sidecar(process),
+        Ok(None) => {}
+        Err(()) => return false,
     }
     true
 }
 
 /// 仅回收指定启动代际的 sidecar：取到并回收才算成功。
 fn stop_sidecar_generation(app: &tauri::AppHandle, generation: u64) -> bool {
-    match take_stoppable_sidecar(app, generation, false) {
+    match take_stoppable_sidecar(app, generation) {
         Some(process) => {
             terminate_sidecar(process);
             true
@@ -1068,6 +1069,23 @@ mod tests {
         };
         terminate_sidecar(process);
         assert!(registry.next_generation().is_none());
+    }
+
+    #[test]
+    fn previous_sidecar_cleanup_distinguishes_empty_from_stale_generation() {
+        let mut registry = SidecarRegistry::default();
+        let stale_generation = registry
+            .next_generation()
+            .expect("startup should be accepted");
+        let current_generation = registry
+            .next_generation()
+            .expect("startup should be accepted");
+
+        assert!(matches!(
+            registry.take_previous_if_current(current_generation),
+            Ok(None)
+        ));
+        assert!(registry.take_previous_if_current(stale_generation).is_err());
     }
 
     #[test]

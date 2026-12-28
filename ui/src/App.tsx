@@ -30,6 +30,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { WikiView } from "./WikiView";
 import { AskPanel } from "./ask-panel";
 import { useAskFlow } from "./use-ask-flow";
+import { useSequencedAsync } from "./use-sequenced-async";
 import "./styles.css";
 
 function App() {
@@ -38,6 +39,7 @@ function App() {
     getInitialValueInEffect: false,
   });
   const [health, setHealth] = useState<HealthState>("loading");
+  const healthSeq = useSequencedAsync();
   // 资料库移除等操作后递增，触发派生缓存重取（就绪状态与建议区共用同一失效信号）。
   const [knowledgeEpoch, setKnowledgeEpoch] = useState(0);
   const handleKnowledgeInvalidated = useCallback(() => {
@@ -53,20 +55,26 @@ function App() {
     async (options?: { silent?: boolean; mark?: "ready" | "offline" }) => {
       const { silent = false, mark } = options ?? {};
       if (mark !== undefined) {
+        healthSeq.invalidate();
         setHealth(mark);
         return;
       }
+      const seq = healthSeq.begin();
       if (!silent) {
         setHealth("loading");
       }
       try {
         await checkHealth();
-        setHealth("ready");
+        if (healthSeq.isCurrent(seq)) {
+          setHealth("ready");
+        }
       } catch {
-        setHealth("offline");
+        if (healthSeq.isCurrent(seq)) {
+          setHealth("offline");
+        }
       }
     },
-    [],
+    [healthSeq],
   );
 
   useEffect(() => {

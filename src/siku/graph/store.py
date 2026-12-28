@@ -6,8 +6,9 @@
 
 from __future__ import annotations
 
-import io
 import logging
+import os
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,6 @@ from typing import Any
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from siku.files import atomic_write_bytes
 from siku.graph.errors import GraphArtifactsMissingError, GraphStoreCorruptError
 from siku.graph.models import Community, Entity, Relation, SourceAnchor
 
@@ -259,8 +259,13 @@ def _anchors_of(raw: list[dict[str, str]]) -> tuple[SourceAnchor, ...]:
 
 def _write_parquet(path: Path, schema: pa.Schema, rows: list[dict[str, Any]]) -> None:
     table = pa.Table.from_pylist(rows, schema=schema)
-    buffer = io.BytesIO()
-    pq.write_table(table, buffer)
-    # 共享原子写单点：写失败不留临时残渣（磁盘满/权限等），保持派生目录干净
-    atomic_write_bytes(path, buffer.getvalue())
+    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        pq.write_table(table, tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     logger.debug("parquet written: path=%s rows=%d", path, len(rows))

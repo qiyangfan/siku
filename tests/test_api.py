@@ -34,7 +34,7 @@ from siku.graph.providers import LLM_PROTOCOLS
 from siku.graph.report import GraphCallStats, GraphCounts, GraphHealthReport, GraphIdentity
 from siku.graph.service import GraphBuildResult
 from siku.ingest import IngestError
-from siku.model_supply import ProtocolConfigError
+from siku.model_supply import ChannelValues, ProtocolConfigError
 from siku.qa.models import MAX_CANDIDATE_K, MAX_QUESTION_CHARS, MAX_TOP_K
 from siku.retrieve.errors import (
     BaselineExistsError,
@@ -362,7 +362,13 @@ def test_ask_env_layer_protocol_violation_maps_to_invalid_settings(
         "siku.model_supply.config_file_path", lambda: tmp_path / "nonexistent" / "config.toml"
     )
     monkeypatch.setenv("SIKU_LLM_PROTOCOL", "totally-bogus-protocol")
-    client = TestClient(create_app(vault=tmp_path / "vault", data_dir=tmp_path / "data"))
+    client = TestClient(
+        create_app(
+            vault=tmp_path / "vault",
+            data_dir=tmp_path / "data",
+            embedding_supply=ChannelValues(base_url="http://127.0.0.1:11434/v1", model="bge-m3"),
+        )
+    )
     response = client.post("/api/ask", json={"question": "问题"})
 
     assert response.status_code == 503

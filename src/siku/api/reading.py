@@ -316,8 +316,15 @@ def _induced_edges(
 def _entries_dir_or_raise(data_dir: Path) -> Path:
     entries_dir = data_dir / WIKI_DIR_NAME / ENTRIES_DIR_NAME
     if not entries_dir.is_dir():
+        previous_dir = _previous_entries_dir(data_dir)
+        if previous_dir.is_dir():
+            return previous_dir
         raise WikiMissingError(f"Wiki entries directory is missing: {entries_dir}")
     return entries_dir
+
+
+def _previous_entries_dir(data_dir: Path) -> Path:
+    return data_dir / WIKI_DIR_NAME / (ENTRIES_DIR_NAME + ".previous")
 
 
 def _read_entry(path: Path) -> str:

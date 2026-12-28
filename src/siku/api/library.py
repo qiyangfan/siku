@@ -39,7 +39,7 @@ from siku.api.models import (
     LibraryJobResponse,
 )
 from siku.ingest import IngestError, IngestReport
-from siku.sync.locking import library_lock_path
+from siku.sync.locking import acquire_write_locks, library_lock_path
 from siku.sync.registry import SyncRegistry
 from siku.sync.removal import ensure_library_writable
 from siku.sync.scanner import SourcePlan
@@ -133,22 +133,22 @@ class _Job:
     progress: _JobProgress = field(default_factory=_JobProgress)
     items: list[_JobItem] = field(default_factory=list)
     result: _JobResult = field(default_factory=_JobResult)
+    pending_terminal_state: JobState | None = None
 
 
 @dataclass(frozen=True)
 class JobSpec:
     """一种任务种类的声明式描述：start_* 入口只做参数装配，不各自手写启动流程。
 
-    ``runner`` 是任务体（首参 ``_Job``，其余按 ``args`` 传入）；``progress`` 与
-    ``args`` 是每次启动的逐次参数。新增任务种类 = 增加一个 ``_run_*`` 任务体 +
+    ``runner`` 是绑定好本次参数的任务体；``progress`` 是每次启动的逐次状态。
+    新增任务种类 = 增加一个 ``_run_*`` 任务体 +
     一条 start_* 薄入口（或直接以本表参数调用 ``_begin_job``），骨架与收尾不再复制。
     """
 
     kind: JobKind
-    runner: Callable[..., None]
+    runner: Callable[[_Job], None]
     phase: JobPhase = "ingesting"
     progress: _JobProgress | None = None
-    args: tuple[object, ...] = ()
 
 
 # ---- 进程内任务管理（单任务槽） ----
@@ -193,45 +193,54 @@ class LibraryJobManager:
         self._lock = threading.Lock()
         self._job: _Job | None = None
         self._cancel = threading.Event()
+        lock_roots = {vault.resolve()}
+        if data_dir is not None:
+            lock_roots.add(data_dir.resolve())
         # thread_local=False：请求线程取得、任务线程释放。
-        self._write_lock = FileLock(
-            str(library_lock_path(vault)),
-            thread_local=False,
-            timeout=self._LOCK_ACQUIRE_TIMEOUT_SECS,
-        )
+        self._write_locks = [
+            FileLock(
+                str(library_lock_path(root)),
+                thread_local=False,
+                timeout=self._LOCK_ACQUIRE_TIMEOUT_SECS,
+            )
+            for root in sorted(lock_roots)
+        ]
 
     # -- 写锁生命周期 --
 
     def _acquire_write_lock(self) -> None:
         try:
-            self._write_lock.acquire(timeout=self._LOCK_ACQUIRE_TIMEOUT_SECS)
+            acquire_write_locks(self._write_locks, self._LOCK_ACQUIRE_TIMEOUT_SECS)
         except Timeout as exc:
             raise LibraryJobBusyError("another siku process is writing to this library") from exc
 
     def _release_write_lock(self) -> None:
-        try:
-            self._write_lock.release()
-        except RuntimeError:
-            # 重复释放（异常路径会二次收尾）无害。
-            logger.debug("library write lock already released", exc_info=True)
+        for lock in reversed(self._write_locks):
+            try:
+                lock.release()
+            except RuntimeError:
+                logger.debug("library write lock already released", exc_info=True)
 
     def _recover_before_write(self) -> None:
         """任务体第一步（写锁已持有）：完成上次中断的移除发布。"""
         if self._targets.registry is not None and self._targets.data_dir is not None:
             ensure_library_writable(self._targets.data_dir, self._targets.registry)
 
-    def _spawn(self, target: Callable[..., None], job: _Job, *args: object) -> None:
+    def _spawn(self, target: Callable[[_Job], None], job: _Job) -> None:
         """启动任务线程；写锁在任务所有写入与发布结束后释放。
 
         恢复步骤与任务体的异常都落到 failed 终态，避免任务槽永久返回 409。
-        （此处不经 ``_fail_job``：manager 锁不可重入，``_wrapped`` 已持锁。）
+        终态暂存到任务对象，所有写锁释放后才对外可见。
         """
 
         def _wrapped() -> None:
             try:
                 try:
-                    self._recover_before_write()
-                    target(job, *args)
+                    # 清理任务本身会重试完成 user_removed 收尾；不能先被缺少暂存索引的
+                    # 通用恢复检查挡住。其他写任务仍须先恢复或明确失败。
+                    if job.kind not in ("purge", "remove"):
+                        self._recover_before_write()
+                    target(job)
                 except Exception as exc:
                     logger.debug(
                         "library job crashed: job_id=%s error_class=%s",
@@ -239,14 +248,20 @@ class LibraryJobManager:
                         type(exc).__name__,
                         exc_info=True,
                     )
-                    with self._lock:
-                        job.state = "failed"
-                        job.progress.current = None
-                        job.result.error = map_domain_error(
+                    self._fail_job(
+                        job,
+                        map_domain_error(
                             exc, api_key_env=self._targets.api_key_env, surface="http"
-                        ).message
+                        ).message,
+                    )
             finally:
                 self._release_write_lock()
+                with self._lock:
+                    if job.pending_terminal_state is None:
+                        job.pending_terminal_state = "failed"
+                        job.result.error = "library job ended without a terminal result"
+                    job.state = job.pending_terminal_state
+                    job.progress.current = None
 
         threading.Thread(target=_wrapped, daemon=True, name="siku-library-job").start()
 
@@ -270,16 +285,15 @@ class LibraryJobManager:
             self._job = job
             self._cancel = threading.Event()
             response = self._to_response(job)
-        self._spawn(spec.runner, job, *spec.args)
+        self._spawn(spec.runner, job)
         return response
 
     def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
         return self._begin_job(
             JobSpec(
                 kind="ingest",
-                runner=self._run_ingest,
+                runner=lambda job: self._run_ingest(job, list(staged_paths)),
                 progress=_JobProgress(total=len(staged_paths)),
-                args=(list(staged_paths),),
             )
         )
 
@@ -299,9 +313,8 @@ class LibraryJobManager:
         return self._begin_job(
             JobSpec(
                 kind="scan",
-                runner=self._run_scan,
+                runner=lambda job: self._run_scan(job, full, plans),
                 phase="scanning",
-                args=(full, plans),
             )
         )
 
@@ -328,10 +341,9 @@ class LibraryJobManager:
         return self._begin_job(
             JobSpec(
                 kind="remove",
-                runner=self._run_remove,
+                runner=lambda job: self._run_remove(job, source_id),
                 phase="purging",
                 progress=_JobProgress(total=1),
-                args=(source_id,),
             )
         )
 
@@ -355,10 +367,9 @@ class LibraryJobManager:
     # -- 内部实现 --
 
     def _fail_job(self, job: _Job, message: str) -> None:
-        """任务失败收尾单点：置 failed 终态、清当前条目并记录错误文案。"""
+        """暂存失败结果；对外终态在任务释放写锁后发布。"""
         with self._lock:
-            job.state = "failed"
-            job.progress.current = None
+            job.pending_terminal_state = "failed"
             job.result.error = message
 
     def _raise_if_busy(self) -> None:
@@ -455,7 +466,7 @@ class LibraryJobManager:
     def _set_terminal_state(self, job: _Job, *, cancelled: bool) -> None:
         """终态写入的统一出口：cancelled 与 succeeded 二选一。"""
         with self._lock:
-            job.state = "cancelled" if cancelled else "succeeded"
+            job.pending_terminal_state = "cancelled" if cancelled else "succeeded"
 
     def _finish_after_body(self, job: _Job, *, rebuild: bool = False) -> None:
         """任务体之后的统一骨架：取消门 → 索引收尾 → 终态。
@@ -608,6 +619,12 @@ class LibraryJobManager:
         if remove_runner is None:
             raise RuntimeError("remove runner is not configured")
         try:
+            if self._targets.registry is not None and self._targets.data_dir is not None:
+                ensure_library_writable(
+                    self._targets.data_dir,
+                    self._targets.registry,
+                    retry_user_removal_source_id=source_id,
+                )
             completed = remove_runner(source_id, _JobObserver(self, job))
         except Exception as exc:
             logger.debug(
@@ -622,13 +639,12 @@ class LibraryJobManager:
             self._fail_job(job, message)
             return
         with self._lock:
-            job.progress.current = None
             if completed:
-                job.state = "succeeded"
+                job.pending_terminal_state = "succeeded"
             elif self._cancel.is_set():
-                job.state = "cancelled"
+                job.pending_terminal_state = "cancelled"
             else:
-                job.state = "failed"
+                job.pending_terminal_state = "failed"
                 job.result.error = (
                     "移除未完成：受管文件、索引或图谱/Wiki 收尾存在失败；可按同一来源重试。"
                 )

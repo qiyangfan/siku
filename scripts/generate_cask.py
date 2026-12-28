@@ -7,9 +7,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+from siku.hashing import sha256_of
 
 CAVEATS = """\
     本安装包为未签名（unsigned）构建：首次打开可能被 macOS Gatekeeper 拦截，\\
@@ -17,11 +20,7 @@ CAVEATS = """\
 
 
 def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_of(path)
 
 
 def find_dmg(assets: Path, *patterns: str) -> Path:

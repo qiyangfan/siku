@@ -564,6 +564,10 @@ def test_removal_endpoint_contract_via_api(tmp_path: Path) -> None:
     external = tmp_path / "external"
     source_id = ingest_manual(vault, external, "a.md", b"# A")
 
+    wildcard = client.post("/api/library/remove", json={"source_id": "*", "confirm": True})
+    assert wildcard.status_code == 422
+    assert (vault / "attachments" / f"a--{source_id}.md").exists()
+
     response = client.post("/api/library/remove", json={"source_id": source_id})
     assert response.status_code == 422
     assert response.json()["code"] == "remove_confirm_required"
@@ -711,6 +715,97 @@ def test_pending_marker_with_unpairable_debris_fails_clearly(tmp_path: Path) -> 
         ensure_library_writable(data_dir, registry)
 
 
+def test_pending_marker_without_staged_index_blocks_writes(tmp_path: Path) -> None:
+    """中断移除标记没有暂存索引时，不得放行旧索引继续写入。"""
+    _service, registry, _vault, data_dir = make_service(tmp_path)
+    registry.add_tombstone(doc_source_id="a" * 12, reason="user_removed")
+
+    from siku.retrieve.errors import IndexCorruptError
+
+    with pytest.raises(IndexCorruptError, match="cannot be recovered"):
+        ensure_library_writable(data_dir, registry)
+    with pytest.raises(IndexCorruptError, match="cannot be recovered"):
+        ensure_library_writable(
+            data_dir,
+            registry,
+            retry_user_removal_source_id="b" * 12,
+        )
+
+
+def test_wiki_snapshot_cleanup_failure_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """旧 Wiki 删除失败必须阻止移除成功并保留重试依据。"""
+    from siku.sync import removal as removal_module
+
+    data_dir = tmp_path / "data"
+    wiki_dir = data_dir / "wiki"
+    wiki_dir.mkdir(parents=True)
+    (wiki_dir / "entries").mkdir()
+
+    def fail_remove(_path: Path, **_kwargs: object) -> None:
+        raise OSError("simulated wiki cleanup failure")
+
+    monkeypatch.setattr("siku.sync.removal.shutil.rmtree", fail_remove)
+    with pytest.raises(OSError, match="simulated wiki cleanup failure"):
+        removal_module.invalidate_derived_snapshots(data_dir)
+    assert wiki_dir.exists()
+
+
+def test_removal_retry_can_finish_when_index_reduction_already_completed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wiki 失效失败留下标记后，重试应能越过通用恢复检查并完成收尾。"""
+    import siku.sync.service as service_module
+    from siku.api.library import LibraryJobManager
+    from siku.sync.removal import invalidate_derived_snapshots
+
+    service, registry, vault, data_dir = make_service(tmp_path)
+    source_id = ingest_manual(vault, tmp_path / "external", "a.md", b"# A")
+    registry.add_tombstone(doc_source_id=source_id, reason="user_removed")
+
+    original_invalidate = invalidate_derived_snapshots
+    fail_once = True
+
+    def fail_first_invalidation(target: Path) -> None:
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise OSError("simulated wiki cleanup failure")
+        original_invalidate(target)
+
+    monkeypatch.setattr(service_module, "invalidate_derived_snapshots", fail_first_invalidation)
+    assert service.run_removal(source_id, Recorder()) is False
+    assert source_id in registry.list_tombstones()
+
+    manager = LibraryJobManager(
+        vault=vault,
+        data_dir=data_dir,
+        registry=registry,
+        ingest_handler=lambda source, target: None,  # type: ignore[arg-type,return-value]
+        index_runner=lambda rebuild: IndexReport(
+            created=0,
+            updated=0,
+            skipped=0,
+            removed=0,
+            total_chunks=0,
+            index_version=1,
+            rebuilt=False,
+        ),
+        api_key_env="SIKU_LLM_API_KEY",
+        remove_runner=service.run_removal,
+    )
+    job = manager.start_remove(source_id)
+    deadline = time.monotonic() + 5.0
+    snapshot = manager.snapshot(str(job.job_id))
+    while time.monotonic() < deadline and snapshot is not None and snapshot.state == "running":
+        time.sleep(0.01)
+        snapshot = manager.snapshot(str(job.job_id))
+
+    assert snapshot is not None and snapshot.state == "succeeded"
+    assert source_id not in registry.list_tombstones()
+
+
 def test_job_recovers_from_crashing_recovery_step(tmp_path: Path) -> None:
     """恢复步骤异常时任务进入 failed 终态，单任务槽不被卡死。"""
     import time as _time
@@ -738,7 +833,11 @@ def test_job_recovers_from_crashing_recovery_step(tmp_path: Path) -> None:
         api_key_env="SIKU_LLM_API_KEY",
     )
 
-    def boom(data_dir_arg: Path, registry_arg: SyncRegistry) -> None:
+    def boom(
+        data_dir_arg: Path,
+        registry_arg: SyncRegistry,
+        **_kwargs: object,
+    ) -> None:
         raise RuntimeError("simulated recovery crash")
 
     monkeypatch = pytest.MonkeyPatch()

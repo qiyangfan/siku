@@ -80,25 +80,32 @@ export function useAskFlow(options: {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const handledFocusRequestRef = useRef(0);
   const askSeq = useSequencedAsync();
+  const readinessSeq = useSequencedAsync();
 
   // 问答视图可见时拉取就绪状态；失败置 null，不阻塞提交。
   const refreshReadiness = useCallback(async () => {
+    const seq = readinessSeq.begin();
     try {
       const settings = await getSettings();
-      setReadiness(normalizeReadiness(settings.ask_readiness));
+      if (readinessSeq.isCurrent(seq)) {
+        setReadiness(normalizeReadiness(settings.ask_readiness));
+      }
     } catch {
-      setReadiness(null);
+      if (readinessSeq.isCurrent(seq)) {
+        setReadiness(null);
+      }
     }
-  }, []);
+  }, [readinessSeq]);
 
   useEffect(() => {
     if (view === "ask") {
       void Promise.resolve().then(refreshReadiness);
+      return () => readinessSeq.invalidate();
     }
-  }, [view, refreshReadiness, knowledgeEpoch]);
+  }, [view, refreshReadiness, knowledgeEpoch, readinessSeq]);
 
   // 建议区复位走渲染期派生：view/health 变化时立即复位，effect 只负责取数。
-  const suggestionKey = `${view}:${health}`;
+  const suggestionKey = `${view}:${health}:${knowledgeEpoch}`;
   const [suggestionKeyState, setSuggestionKeyState] = useState(suggestionKey);
   if (suggestionKeyState !== suggestionKey) {
     setSuggestionKeyState(suggestionKey);
@@ -217,9 +224,13 @@ export function useAskFlow(options: {
     [askState, submit],
   );
 
-  const applySavedReadiness = useCallback((settings: SettingsResponse) => {
-    setReadiness(normalizeReadiness(settings.ask_readiness));
-  }, []);
+  const applySavedReadiness = useCallback(
+    (settings: SettingsResponse) => {
+      readinessSeq.invalidate();
+      setReadiness(normalizeReadiness(settings.ask_readiness));
+    },
+    [readinessSeq],
+  );
 
   return {
     question,

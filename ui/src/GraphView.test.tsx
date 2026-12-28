@@ -188,6 +188,63 @@ describe("图谱视图", () => {
     ).toBeInTheDocument();
   });
 
+  it("搜索与构建并行时两项操作都能正常结束", async () => {
+    const buildReport = {
+      chunks: 2,
+      nodes: 2,
+      edges: 1,
+      communities: 1,
+      ambiguous_entities: 0,
+      cache_hits: 0,
+      llm_calls: 0,
+      warnings: [],
+      empty_corpus: false,
+      extractor: { id: "llm-graph", model: "qwen-plus", prompt_version: "v1" },
+    };
+    let finishBuild!: (response: Response) => void;
+    let finishExpand!: (response: Response) => void;
+    mockFetchByRoutes({
+      "/api/graph/stats": () => jsonResponse(stats),
+      "/api/graph/overview": () => jsonResponse(overview),
+      "/api/graph/search": () => jsonResponse(searchResult),
+      "/api/graph/neighbors/e-a": () =>
+        new Promise<Response>((resolve) => {
+          finishExpand = resolve;
+        }),
+      "/api/graph": () =>
+        new Promise<Response>((resolve) => {
+          finishBuild = resolve;
+        }),
+    });
+    const user = userEvent.setup();
+
+    render(<GraphView onAskEntity={vi.fn()} onGoToSettings={vi.fn()} />);
+    await screen.findByTestId("graph-canvas-stub");
+    await user.click(screen.getByRole("button", { name: "更新图谱" }));
+    expect(
+      screen.getByRole("button", { name: "更新中…（可能需要几分钟）" }),
+    ).toBeDisabled();
+
+    await user.type(screen.getByLabelText("搜索实体"), "alpha");
+    await user.click(screen.getByRole("button", { name: "搜索" }));
+    expect(
+      await screen.findByRole("button", { name: "Alpha Kernel" }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Alpha Kernel" }));
+    await user.click(screen.getByRole("button", { name: "展开邻域" }));
+    expect(screen.getByRole("button", { name: "展开中…" })).toBeDisabled();
+
+    finishExpand(await jsonResponse(neighbors));
+    expect(
+      await screen.findByRole("button", { name: "邻域已展开" }),
+    ).toBeInTheDocument();
+
+    finishBuild(await jsonResponse(buildReport));
+    expect(
+      await screen.findByRole("button", { name: "更新图谱" }),
+    ).toBeEnabled();
+  });
+
   it("实体可联动问答预填，不自动发送", async () => {
     mockFetchByRoutes({
       "/api/graph/stats": () => jsonResponse(stats),

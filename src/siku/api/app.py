@@ -5,8 +5,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import (
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+    nullcontext,
+)
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -145,25 +150,53 @@ class _SearchSupplyCache:
         self._embedding_supply = embedding_supply
         self._rerank_supply = rerank_supply
         self._embedding_dimensions = embedding_dimensions
-        self._service: SearchService | None = None
+        self._entry: _CachedSearchService | None = None
         self._lock = threading.Lock()
 
     def get(self, data_dir: Path) -> SearchService:
         with self._lock:
-            if self._service is None:
-                self._service = _supply_search_service(
+            return self._entry_for(data_dir).service
+
+    @contextmanager
+    def lease(self, data_dir: Path) -> Iterator[SearchService]:
+        with self._lock:
+            entry = self._entry_for(data_dir)
+            entry.leases += 1
+        try:
+            yield entry.service
+        finally:
+            with self._lock:
+                entry.leases -= 1
+                if entry.retired and entry.leases == 0:
+                    entry.service.close()
+
+    def _entry_for(self, data_dir: Path) -> _CachedSearchService:
+        if self._entry is None:
+            self._entry = _CachedSearchService(
+                _supply_search_service(
                     data_dir,
                     self._embedding_supply,
                     self._rerank_supply,
                     self._embedding_dimensions,
                 )
-            return self._service
+            )
+        return self._entry
 
     def invalidate(self) -> None:
         with self._lock:
-            if self._service is not None:
-                self._service.close()
-                self._service = None
+            entry = self._entry
+            self._entry = None
+            if entry is not None:
+                entry.retired = True
+                if entry.leases == 0:
+                    entry.service.close()
+
+
+class _CachedSearchService:
+    def __init__(self, service: SearchService) -> None:
+        self.service = service
+        self.leases = 0
+        self.retired = False
 
 
 def _llm_provider_factory(
@@ -246,6 +279,11 @@ def create_app(
     else:
         search_cache = _SearchSupplyCache(embedding_supply, rerank_supply, embedding_dimensions)
         resolved_search_factory = search_cache.get
+    search_service_lease_factory: Callable[[Path], AbstractContextManager[SearchService]] = (
+        search_cache.lease
+        if search_cache is not None
+        else lambda target: nullcontext(resolved_search_factory(target))
+    )
     llm_providers = _llm_provider_factory(llm_supply)
     # 设置视图需计入 serve 的 CLI 配置层，否则可用通道会显示为未配置。
     cli_supply_layer = ModelSupplyConfig(
@@ -372,7 +410,7 @@ def create_app(
         application,
         vault=vault,
         data_dir=data_dir,
-        search_service_factory=resolved_search_factory,
+        search_service_lease_factory=search_service_lease_factory,
         answer_provider_factory=resolved_answer_provider_factory,
         api_key_env=api_key_env,
     )
@@ -485,7 +523,7 @@ def _register_core_routes(
     *,
     vault: Path,
     data_dir: Path,
-    search_service_factory: SearchServiceFactory,
+    search_service_lease_factory: Callable[[Path], AbstractContextManager[SearchService]],
     answer_provider_factory: AnswerProviderFactory,
     api_key_env: str,
 ) -> None:
@@ -493,7 +531,7 @@ def _register_core_routes(
     _register_retrieval_routes(
         application,
         data_dir=data_dir,
-        search_service_factory=search_service_factory,
+        search_service_lease_factory=search_service_lease_factory,
         answer_provider_factory=answer_provider_factory,
         api_key_env=api_key_env,
     )
@@ -552,11 +590,11 @@ def _register_ingest_route(
         target_vault = request.vault or vault
         try:
             # 摄取与资料库任务共享跨进程写锁与中断移除恢复（统一守卫）；
-            # 隔离目标（自定义 vault）不拦清理态检查。
+            # 实际共享应用数据目录时也执行清理态检查。
             with library_write_guard_for(
-                vault,
                 target_vault=target_vault,
                 data_dir=data_dir,
+                managed_data_dir=data_dir,
                 registry=sync_registry,
                 timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
             ):
@@ -577,7 +615,7 @@ def _register_retrieval_routes(
     application: FastAPI,
     *,
     data_dir: Path,
-    search_service_factory: SearchServiceFactory,
+    search_service_lease_factory: Callable[[Path], AbstractContextManager[SearchService]],
     answer_provider_factory: AnswerProviderFactory,
     api_key_env: str,
 ) -> None:
@@ -587,8 +625,8 @@ def _register_retrieval_routes(
         try:
             if not request.query.strip():
                 raise InvalidQueryError("Query must not be empty")
-            service = search_service_factory(data_dir)
-            results = service.search(request.query, options)
+            with search_service_lease_factory(data_dir) as service:
+                results = service.search(request.query, options)
         except Exception as exc:
             return log_and_map(logger, "API search", exc, api_key_env=api_key_env)
         return SearchResponse(
@@ -603,17 +641,18 @@ def _register_retrieval_routes(
         request_id = str(uuid4())
         logger.info("API ask started: request_id=%s", request_id)
         try:
-            result = run_ask_entry(
-                answer_provider_factory=answer_provider_factory,
-                search_service_factory=lambda: search_service_factory(data_dir),
-                close_search_service=False,
-                question=request.question,
-                top_k=request.top_k,
-                candidate_k=request.candidate_k,
-                request_id=request_id,
-                log_scope="API ask",
-                log=logger,
-            )
+            with search_service_lease_factory(data_dir) as service:
+                result = run_ask_entry(
+                    answer_provider_factory=answer_provider_factory,
+                    search_service_factory=lambda: service,
+                    close_search_service=False,
+                    question=request.question,
+                    top_k=request.top_k,
+                    candidate_k=request.candidate_k,
+                    request_id=request_id,
+                    log_scope="API ask",
+                    log=logger,
+                )
         except Exception as exc:
             return log_and_map(
                 logger,

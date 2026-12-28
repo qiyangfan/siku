@@ -121,9 +121,9 @@ def _register_graph_build(
             extractor = configured_extractor
             # 图谱构建与移除、摄取共用写锁与中断移除恢复（统一守卫）。
             with library_write_guard_for(
-                vault,
                 target_vault=target_vault,
                 data_dir=target_data_dir,
+                managed_data_dir=data_dir,
                 registry=sync_registry,
                 timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
             ):
@@ -265,9 +265,9 @@ def _register_wiki_build(
             # wiki 写盘与移除共用写锁与中断移除恢复（统一守卫，清理态跟随实际写入的
             # data_dir；隔离目标不拦）。
             with library_write_guard_for(
-                vault,
                 target_vault=vault,
                 data_dir=target_data_dir,
+                managed_data_dir=data_dir,
                 registry=sync_registry,
                 timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
             ):

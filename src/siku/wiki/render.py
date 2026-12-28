@@ -119,20 +119,31 @@ def write_wiki(
     """
     wiki_dir = wiki_dir_path(data_dir)
     entries_dir = wiki_dir / ENTRIES_DIR_NAME
+    backup_dir = wiki_dir / (ENTRIES_DIR_NAME + ".previous")
     staging_dir = wiki_dir / (ENTRIES_DIR_NAME + ".tmp")
+    if backup_dir.is_dir():
+        if entries_dir.is_dir():
+            shutil.rmtree(backup_dir)
+        else:
+            os.replace(backup_dir, entries_dir)
     if staging_dir.is_dir():
         shutil.rmtree(staging_dir)
     staging_dir.mkdir(parents=True)
     try:
         for file_name, content in entry_files.items():
             (staging_dir / file_name).write_text(content, encoding="utf-8")
-        _atomic_write(wiki_dir / INDEX_FILE, index_content)
         if entries_dir.is_dir():
-            # 先清旧条目再换装：社区缩减后不留孤儿文件
-            shutil.rmtree(entries_dir)
+            os.replace(entries_dir, backup_dir)
         os.replace(staging_dir, entries_dir)
+        _atomic_write(wiki_dir / INDEX_FILE, index_content)
+        if backup_dir.is_dir():
+            shutil.rmtree(backup_dir, ignore_errors=True)
     except BaseException:
         shutil.rmtree(staging_dir, ignore_errors=True)
+        if backup_dir.is_dir():
+            if entries_dir.is_dir():
+                shutil.rmtree(entries_dir, ignore_errors=True)
+            os.replace(backup_dir, entries_dir)
         raise
     logger.info("wiki written: entries=%d", len(entry_files))
 

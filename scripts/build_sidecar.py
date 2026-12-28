@@ -15,7 +15,6 @@ ADR-0013 后随包携带固定版本 pandoc（构建期 SHA-256 校验，运行�
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import platform
 import shutil
@@ -25,6 +24,8 @@ import tempfile
 import time
 from importlib import metadata
 from pathlib import Path
+
+from siku.hashing import sha256_of
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pandoc_resources
@@ -81,11 +82,7 @@ def _importable(name: str) -> bool:
 
 
 def _hash_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    return sha256_of(path)
 
 
 def write_build_info(dest: Path, target_triple: str) -> None:

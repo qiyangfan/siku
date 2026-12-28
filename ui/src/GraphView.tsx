@@ -94,7 +94,9 @@ export function GraphView({
   const [building, setBuilding] = useState(false);
   const [buildNote, setBuildNote] = useState<string | null>(null);
   const loadSeq = useSequencedAsync();
-  const action = useAsyncAction();
+  const searchAction = useAsyncAction();
+  const expandAction = useAsyncAction();
+  const buildAction = useAsyncAction();
 
   const loadGraph = useCallback(async () => {
     // loadSeq 为 hook 返回的稳定引用，无需进依赖数组
@@ -138,7 +140,7 @@ export function GraphView({
     if (!query) {
       return;
     }
-    await action.run({
+    await searchAction.run({
       setActive: setSearching,
       clearError: () => setActionError(null),
       onError: setActionError,
@@ -149,14 +151,14 @@ export function GraphView({
         setSearchTotal(result.total_nodes);
       },
     });
-  }, [action, searchQuery]);
+  }, [searchAction, searchQuery]);
 
   const expandNeighborhood = useCallback(
     async (node: GraphNode) => {
       if (model === null) {
         return;
       }
-      await action.run({
+      await expandAction.run({
         setActive: setExpanding,
         clearError: () => setActionError(null),
         onError: setActionError,
@@ -170,7 +172,7 @@ export function GraphView({
         },
       });
     },
-    [model, action],
+    [model, expandAction],
   );
 
   const truncated = model !== null && model.nodes.length < model.totalNodes;
@@ -178,7 +180,7 @@ export function GraphView({
   // 生成走服务端默认幂等缓存路径（等价 `siku graph` 默认行为）：
   // 未变语料零 LLM 调用；真实抽取可达分钟级，请求期不设前端超时
   const runBuild = useCallback(async () => {
-    await action.run({
+    await buildAction.run({
       setActive: setBuilding,
       clearError: () => {
         setActionError(null);
@@ -201,7 +203,7 @@ export function GraphView({
         await loadGraph();
       },
     });
-  }, [action, loadGraph]);
+  }, [buildAction, loadGraph]);
 
   const communityLegend = useMemo(() => {
     if (stats === null || stats.communities === 0) {

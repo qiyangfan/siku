@@ -150,6 +150,17 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
    检查）+ 前端建议区失效重取。pytest 974 + e2e 2、契约零漂移、mypy/ruff/
    lint-imports/pylint 全绿、ui vitest 140/tsc/eslint/build、cargo test 12/
    clippy。证据见归档 `review.md`。
+5. ~~guard-ask-readiness-refresh~~ ✅（2026-12-28，归档
+   `2026-12-28-guard-ask-readiness-refresh`）：全仓复查 13 项问题全量闭环——
+   来源编号收紧为 8–64 位小写十六进制并精确匹配；移除中断与 Wiki 清理失败保留
+   可重试状态；统一解析路径后的写锁并共用单一超时预算；异步任务释放写锁后发布
+   终态；检索缓存服务增加请求租约；Wiki 目录换装可恢复且旧备份不复活已删条目；
+   Parquet 同目录暂存原子替换；UI 请求序号保护、图谱三操作独立忙碌状态、知识
+   失效立即清空旧建议；桌面启动代际过期停止；三个构建脚本复用共享文件哈希。
+   六份主规格同步增量（web-ui/http-api/library-sync/retrieval/graph-wiki/
+   desktop-shell），`openspec validate --specs --strict` 10 passed；全量 pytest
+   986 + e2e 2、ui vitest 143 + build、cargo test 13、pre-commit 全绿。证据见
+   归档 `review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 

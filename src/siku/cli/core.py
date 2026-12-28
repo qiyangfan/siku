@@ -105,13 +105,20 @@ def announce_supply_channels(
 
 
 @contextmanager
-def cli_write_guard(vault: Path, data_dir: Path | None) -> Iterator[None]:
+def cli_write_guard(
+    vault: Path,
+    data_dir: Path | None,
+    *,
+    retry_user_removal_source_id: str | None = None,
+) -> Iterator[None]:
     """CLI 面守卫：忙时按 CLI 口径报错退出。
 
     锁本体与守卫实现在 :mod:`siku.sync.locking`；CLI 面只做忙态转译。
     """
     try:
-        with library_write_guard(vault, data_dir):
+        with library_write_guard(
+            vault, data_dir, retry_user_removal_source_id=retry_user_removal_source_id
+        ):
             yield
     except LibraryWriteBusyError as exc:
         fail("另一个 siku 进程正在写入该资料库，请等待其完成后再重试本命令。", exc)

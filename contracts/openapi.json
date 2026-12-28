@@ -2024,6 +2024,7 @@
         "properties": {
           "source_id": {
             "type": "string",
+            "pattern": "^[0-9a-f]{8,64}$",
             "title": "Source Id"
           },
           "confirm": {

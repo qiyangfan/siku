@@ -57,6 +57,25 @@ class TestSaveLoadRoundTrip:
         assert relations == ()
         assert communities == ()
 
+    def test_failed_parquet_write_preserves_previous_file_without_bytes_buffer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import siku.graph.store as store_module
+
+        save_graph(tmp_path, ENTITIES, RELATIONS, COMMUNITIES)
+        path = graph_file_paths(tmp_path)[0]
+        previous = path.read_bytes()
+
+        def fail_write(_table: object, destination: object) -> None:
+            assert isinstance(destination, Path)
+            raise OSError("simulated parquet write failure")
+
+        monkeypatch.setattr("siku.graph.store.pq.write_table", fail_write)
+        with pytest.raises(OSError, match="simulated parquet write failure"):
+            store_module._write_parquet(path, store_module._ENTITIES_SCHEMA, [])
+        assert path.read_bytes() == previous
+        assert list(path.parent.glob(f"{path.name}.*.tmp")) == []
+
     def test_relation_names_resolved_from_entities(self, tmp_path: Path) -> None:
         save_graph(tmp_path, ENTITIES, RELATIONS, COMMUNITIES)
         _, relations, _ = load_graph(tmp_path)

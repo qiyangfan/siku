@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from siku.retrieve.models import IndexReport
@@ -260,6 +261,46 @@ def test_scan_runner_crash_fails_job_and_releases_slot(tmp_path: Path) -> None:
     assert snapshot.error is not None and "扫描" in snapshot.error
     # 槽已释放：新任务可正常启动
     assert manager.try_start_scan(full=False) is True
+
+
+def test_job_terminal_state_waits_for_write_lock_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """写入执行体结束后，锁真正释放前仍应拒绝同库新任务。"""
+    from siku.api.library import LibraryJobBusyError, LibraryJobManager
+
+    manager = LibraryJobManager(
+        vault=tmp_path / "vault",
+        data_dir=tmp_path / "data",
+        ingest_handler=lambda source, vault: None,  # type: ignore[arg-type,return-value]
+        index_runner=noop_runner,
+        api_key_env="SIKU_LLM_API_KEY",
+    )
+    release_started = threading.Event()
+    allow_release = threading.Event()
+    original_release = manager._release_write_lock
+
+    def blocked_release() -> None:
+        release_started.set()
+        assert allow_release.wait(timeout=5)
+        original_release()
+
+    monkeypatch.setattr(manager, "_release_write_lock", blocked_release)
+    job = manager.start_rebuild()
+    assert release_started.wait(timeout=5)
+    snapshot = manager.snapshot(str(job.job_id))
+    assert snapshot is not None and snapshot.state == "running"
+    with pytest.raises(LibraryJobBusyError):
+        manager.start_rebuild()
+
+    allow_release.set()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        snapshot = manager.snapshot(str(job.job_id))
+        if snapshot is not None and snapshot.state != "running":
+            break
+        time.sleep(0.01)
+    assert snapshot is not None and snapshot.state == "succeeded"
 
 
 def test_scheduler_lifespan_auto_scans_registered_source(tmp_path: Path) -> None:

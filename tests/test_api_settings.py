@@ -690,16 +690,17 @@ class TestSearchProviderReload:
         save_config(
             ModelSupplyConfig(llm=ChannelValues(base_url="http://old.example/v1", model="old-m"))
         )
-        client = TestClient(create_app())
-        # embedding 未配置 → 问答 503，但 LLM provider 已按当前文件层构造
-        assert client.post("/api/ask", json={"question": "问题"}).status_code == 503
+        app = create_app()
+        client = TestClient(app)
+        # readiness 未满足时问答会提前拒绝；直接调用应用持有的工厂验证文件配置即时生效。
+        app.state.answer_provider_factory()
         assert calls[-1]["base_url"] == "http://old.example/v1"
         response = client.put(
             "/api/settings",
             json={"llm": {"base_url": "http://new.example/v1", "model": "new-m"}},
         )
         assert response.status_code == 200
-        assert client.post("/api/ask", json={"question": "问题"}).status_code == 503
+        app.state.answer_provider_factory()
         assert calls[-1]["base_url"] == "http://new.example/v1"
         assert calls[-1]["model_id"] == "new-m"
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from siku.api.reading import WikiEntryNotFoundError, list_wiki_entries, read_wiki_entry
 from siku.graph.models import Community, Entity, Relation, SourceAnchor
 from siku.wiki.render import (
     ENTRIES_DIR_NAME,
@@ -157,6 +158,56 @@ class TestWriteFailureCleanup:
         assert (
             sorted(p.name for p in (tmp_path / "wiki" / ENTRIES_DIR_NAME).iterdir()) == old_entries
         )
+
+    def test_failed_replacement_after_backup_keeps_old_entries_readable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        old_content = render_entry(
+            community_id=0, summary="旧摘要", members=MEMBERS, relations=RELATIONS
+        )
+        new_content = render_entry(
+            community_id=0, summary="新摘要", members=MEMBERS, relations=RELATIONS
+        )
+        write_wiki(tmp_path, {entry_file_name(0): old_content}, "# 旧总目\n")
+        original_replace = os.replace
+        replace_count = 0
+
+        def fail_staging_replace(
+            src: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+            dst: str | bytes | os.PathLike[str] | os.PathLike[bytes],
+        ) -> None:
+            nonlocal replace_count
+            replace_count += 1
+            if replace_count == 1:
+                original_replace(src, dst)
+                detail = read_wiki_entry(tmp_path, 0)
+                assert detail.content == old_content
+                return
+            if replace_count == 2:
+                raise OSError("staging directory replacement failed")
+            original_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_staging_replace)
+        with pytest.raises(OSError, match="staging directory replacement failed"):
+            write_wiki(tmp_path, {entry_file_name(0): new_content}, "# 新总目\n")
+
+        assert read_wiki_entry(tmp_path, 0).content == old_content
+        wiki_dir = tmp_path / "wiki"
+        assert not (wiki_dir / "entries.previous").exists()
+        assert not (wiki_dir / "entries.tmp").exists()
+
+
+def test_wiki_detail_does_not_resurrect_entry_from_stale_backup(tmp_path: Path) -> None:
+    current = render_entry(community_id=0, summary="当前条目", members=MEMBERS, relations=RELATIONS)
+    stale = render_entry(community_id=1, summary="已移除条目", members=MEMBERS, relations=RELATIONS)
+    write_wiki(tmp_path, {entry_file_name(0): current}, "# 当前总目\n")
+    previous_dir = tmp_path / "wiki" / (ENTRIES_DIR_NAME + ".previous")
+    previous_dir.mkdir()
+    (previous_dir / entry_file_name(1)).write_text(stale, encoding="utf-8")
+
+    assert [entry.community_id for entry in list_wiki_entries(tmp_path)] == [0]
+    with pytest.raises(WikiEntryNotFoundError):
+        read_wiki_entry(tmp_path, 1)
 
 
 def test_community_record_layout_is_unused_in_rendering() -> None:

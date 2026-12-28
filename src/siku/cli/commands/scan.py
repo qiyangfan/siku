@@ -227,7 +227,7 @@ def remove(
     )
     observer = _CliScanObserver()
     try:
-        with cli_write_guard(vault, data_dir):
+        with cli_write_guard(vault, data_dir, retry_user_removal_source_id=source_id):
             completed = service.run_removal(source_id, observer)
     except SourceNotFoundError as exc:
         fail(f"目标资料不存在：{source_id}（可能已被移除；可在资料库清单核对 source_id）。", exc)

@@ -27,9 +27,17 @@ QUARANTINE_DIR_NAME = "superseded"
 
 # source_id 短哈希长度：文档路径哈希与暂存/上传路径共用的截断位数。
 SOURCE_ID_SHORT_LEN = 12
+_SOURCE_ID_BODY_PATTERN = r"[0-9a-f]{8,64}"
+SOURCE_ID_PATTERN = rf"^{_SOURCE_ID_BODY_PATTERN}$"
 
 # 附件/投影文件名中嵌入的 source_id 后缀（ingest pipeline _artifact_stem 约定）
-_SOURCE_ID_SUFFIX = re.compile(r"--([0-9a-f]{8,64})$")
+_SOURCE_ID_SUFFIX = re.compile(rf"--({_SOURCE_ID_BODY_PATTERN})$")
+_SOURCE_ID = re.compile(SOURCE_ID_PATTERN)
+
+
+def is_source_id(value: str) -> bool:
+    """验证管线生成的来源 ID 格式。"""
+    return _SOURCE_ID.fullmatch(value) is not None
 
 
 def source_id_of_artifact(artifact_path: Path) -> str | None:
@@ -45,6 +53,8 @@ def artifact_basename(artifact_path: Path) -> str:
 
 def doc_files(vault: Path, doc_source_id: str) -> list[Path]:
     """文档在 attachments/ 与 notes/ 原位的文件（missing 与对账路径使用）。"""
+    if not is_source_id(doc_source_id):
+        return []
     attachments = vault / ATTACHMENTS_DIR_NAME
     notes = vault / NOTES_DIR_NAME
     paths: list[Path] = []
@@ -57,6 +67,8 @@ def doc_files(vault: Path, doc_source_id: str) -> list[Path]:
 
 def quarantine_files(vault: Path, doc_source_id: str) -> list[Path]:
     """文档在检疫目录（attachments/ 与 notes/ 同构布局）中的副本。"""
+    if not is_source_id(doc_source_id):
+        return []
     quarantine = vault / QUARANTINE_DIR_NAME
     if not quarantine.is_dir():
         return []

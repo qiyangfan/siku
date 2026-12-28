@@ -99,7 +99,9 @@ def register_library_routes(
         digest_cache=digest_cache,
         api_key_env=api_key_env,
     )
-    _register_library_source_create(application, vault=vault, sync_registry=sync_registry)
+    _register_library_source_create(
+        application, vault=vault, data_dir=data_dir, sync_registry=sync_registry
+    )
     _register_library_source_update(
         application, vault=vault, data_dir=data_dir, sync_registry=sync_registry
     )
@@ -159,6 +161,7 @@ def _register_library_source_create(
     application: FastAPI,
     *,
     vault: Path,
+    data_dir: Path,
     sync_registry: SyncRegistry,
 ) -> None:
     @application.post("/api/library/sources", response_model=LibrarySourceInfo)
@@ -184,7 +187,16 @@ def _register_library_source_create(
                 "来源目录不能与资料库 vault 目录重叠，请另选外部目录。",
             )
         try:
-            source = sync_registry.add_source(resolved, enabled=request.enabled)
+            with library_write_guard_for(
+                target_vault=vault,
+                data_dir=data_dir,
+                managed_data_dir=data_dir,
+                registry=sync_registry,
+                timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
+            ):
+                source = sync_registry.add_source(resolved, enabled=request.enabled)
+        except LibraryWriteBusyError:
+            return error_response(*LIBRARY_BUSY_RESPONSE)
         except (SourceAlreadyRegisteredError, sqlite3.IntegrityError) as exc:
             # 领域异常优先；并发注册同一真实路径时由 UNIQUE 约束兜底，响应一致。
             logger.debug("API source registration rejected: %s", type(exc).__name__)
@@ -212,9 +224,9 @@ def _register_library_source_update(
         # 启停改变同步归属，需与移除、扫描共用同库写锁与中断移除恢复（统一守卫）。
         try:
             with library_write_guard_for(
-                vault,
                 target_vault=vault,
                 data_dir=data_dir,
+                managed_data_dir=data_dir,
                 registry=sync_registry,
                 timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
             ):
@@ -232,9 +244,9 @@ def _register_library_source_update(
         """移除登记与检测缓存；已入库文档与既有标记不受影响。"""
         try:
             with library_write_guard_for(
-                vault,
                 target_vault=vault,
                 data_dir=data_dir,
+                managed_data_dir=data_dir,
                 registry=sync_registry,
                 timeout=HTTP_WRITE_LOCK_TIMEOUT_SECS,
             ):

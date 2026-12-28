@@ -8,11 +8,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
 from tests.fakes import FakeEmbeddingProvider, FakeRerankerProvider
 
+import siku.api.app as api_app
 from siku.api.app import create_app
 from siku.model_supply import ChannelValues
 from siku.retrieve.indexer import sync_index
@@ -127,6 +129,46 @@ def test_default_factory_is_cached_across_requests(
         assert client.post("/api/search", json={"query": "知识图谱"}).status_code == 200
     assert len(supply_env.embedding_builds) == 1
     assert len(supply_env.reranker_builds) == 1
+
+
+def test_invalidated_search_service_closes_after_active_lease_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ClosableService:
+        closed: bool = False
+
+        def search(self, _query: str, _options: object) -> list[object]:
+            return []
+
+        def close(self) -> None:
+            self.closed = True
+
+        def is_closed(self) -> bool:
+            return self.closed
+
+    services = [ClosableService(), ClosableService()]
+    built: list[ClosableService] = []
+
+    def build_service(*_args: object) -> ClosableService:
+        service = services[len(built)]
+        built.append(service)
+        return service
+
+    monkeypatch.setattr(api_app, "_supply_search_service", build_service)
+    cache = api_app._SearchSupplyCache(None, None, None)
+
+    with cache.lease(Path("data")) as active_service:
+        active_fake = cast(ClosableService, active_service)
+        cache.invalidate()
+        assert active_fake.is_closed() is False
+        with cache.lease(Path("data")) as replacement:
+            assert cast(ClosableService, replacement).is_closed() is False
+        assert active_fake.is_closed() is False
+
+    assert active_fake.is_closed() is True
+    assert services[1].is_closed() is False
+    cache.invalidate()
+    assert services[1].is_closed() is True
 
 
 def test_rerank_channel_absent_falls_back_to_rrf_only(
