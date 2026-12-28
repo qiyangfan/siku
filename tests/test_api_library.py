@@ -17,8 +17,9 @@ from tests.fakes import FakeEmbeddingProvider
 
 from siku.api import library_view as library_view_module
 from siku.api.app import create_app
-from siku.api.library import STAGING_ROOT
+from siku.api.library import STAGING_ROOT, JobSpec, LibraryJobManager, _Job
 from siku.api.library_view import AttachmentDigestCache
+from siku.api.models import LibraryJobResponse
 from siku.graph.refresh import GraphRefreshOutcome
 from siku.hashing import sha256_of
 from siku.ingest import IngestReport
@@ -680,3 +681,76 @@ def test_rebuild_job_does_not_refresh_graph(tmp_path: Path) -> None:
     assert index_calls == [True]
     assert graph_calls == []
     assert final.get("notice") is None
+
+
+def test_job_spec_recovery_policy_default_and_runtime_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, _ = make_index_runner()
+    manager = LibraryJobManager(
+        vault=tmp_path / "vault",
+        ingest_handler=created_ingest_handler,
+        index_runner=runner,
+        api_key_env="SIKU_LLM_API_KEY",
+    )
+    recoveries: list[str] = []
+    monkeypatch.setattr(manager, "_recover_before_write", lambda: recoveries.append("recovered"))
+
+    def finish(job: _Job) -> None:
+        job.result.terminal_state = "succeeded"
+
+    def run_and_wait(spec: JobSpec) -> None:
+        started = manager._begin_job(spec)
+        deadline = time.monotonic() + 5.0
+        snapshot = manager.snapshot(started.job_id)
+        while time.monotonic() < deadline and snapshot is not None and snapshot.state == "running":
+            time.sleep(0.01)
+            snapshot = manager.snapshot(started.job_id)
+        assert snapshot is not None and snapshot.state == "succeeded"
+
+    default_spec = JobSpec(kind="rebuild", runner=finish)
+    assert default_spec.recover_before_write is True
+    run_and_wait(default_spec)
+
+    skipped_spec = JobSpec(kind="rebuild", runner=finish, recover_before_write=False)
+    run_and_wait(skipped_spec)
+    assert recoveries == ["recovered"]
+
+
+def test_purge_and_remove_specs_skip_general_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner, _ = make_index_runner()
+    manager = LibraryJobManager(
+        vault=tmp_path / "vault",
+        ingest_handler=created_ingest_handler,
+        index_runner=runner,
+        api_key_env="SIKU_LLM_API_KEY",
+        purge_runner=lambda _observer: 0,
+        remove_runner=lambda _source_id, _observer: True,
+    )
+    specs: list[JobSpec] = []
+
+    def capture(spec: JobSpec) -> LibraryJobResponse:
+        specs.append(spec)
+        return LibraryJobResponse(
+            job_id="captured",
+            kind=spec.kind,
+            state="running",
+            phase=spec.phase,
+            total=0,
+            done=0,
+            failed=0,
+            current=None,
+            items=[],
+            error=None,
+        )
+
+    monkeypatch.setattr(manager, "_begin_job", capture)
+    manager.start_purge()
+    manager.start_remove("a" * 12)
+
+    assert [(spec.kind, spec.recover_before_write) for spec in specs] == [
+        ("purge", False),
+        ("remove", False),
+    ]

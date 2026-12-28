@@ -150,6 +150,7 @@ class JobSpec:
     runner: Callable[[_Job], None]
     phase: JobPhase = "ingesting"
     progress: _JobProgress | None = None
+    recover_before_write: bool = True
 
 
 # ---- 进程内任务管理（单任务槽） ----
@@ -227,7 +228,7 @@ class LibraryJobManager:
         if self._targets.registry is not None and self._targets.data_dir is not None:
             ensure_library_writable(self._targets.data_dir, self._targets.registry)
 
-    def _spawn(self, target: Callable[[_Job], None], job: _Job) -> None:
+    def _spawn(self, spec: JobSpec, job: _Job) -> None:
         """启动任务线程；写锁在任务所有写入与发布结束后释放。
 
         恢复步骤与任务体的异常都落到 failed 终态，避免任务槽永久返回 409。
@@ -237,11 +238,10 @@ class LibraryJobManager:
         def _wrapped() -> None:
             try:
                 try:
-                    # 清理任务本身会重试完成 user_removed 收尾；不能先被缺少暂存索引的
-                    # 通用恢复检查挡住。其他写任务仍须先恢复或明确失败。
-                    if job.kind not in ("purge", "remove"):
+                    # 清理和移除任务会自行重试 user_removed 收尾，因此跳过通用恢复检查。
+                    if spec.recover_before_write:
                         self._recover_before_write()
-                    target(job)
+                    spec.runner(job)
                 except Exception as exc:
                     logger.debug(
                         "library job crashed: job_id=%s error_class=%s",
@@ -286,7 +286,7 @@ class LibraryJobManager:
             self._job = job
             self._cancel = threading.Event()
             response = self._to_response(job)
-        self._spawn(spec.runner, job)
+        self._spawn(spec, job)
         return response
 
     def start_ingest(self, staged_paths: list[Path]) -> LibraryJobResponse:
@@ -333,7 +333,14 @@ class LibraryJobManager:
         """物理清理全部已标记文档；唯一删除路径，端点层已强制确认标记。"""
         if self._runners.purge is None:
             raise RuntimeError("purge runner is not configured")
-        return self._begin_job(JobSpec(kind="purge", runner=self._run_purge, phase="purging"))
+        return self._begin_job(
+            JobSpec(
+                kind="purge",
+                runner=self._run_purge,
+                phase="purging",
+                recover_before_write=False,
+            )
+        )
 
     def start_remove(self, source_id: str) -> LibraryJobResponse:
         """单来源确认移除任务；资格由端点层预判，任务体取得写锁后复核。"""
@@ -345,6 +352,7 @@ class LibraryJobManager:
                 runner=lambda job: self._run_remove(job, source_id),
                 phase="purging",
                 progress=_JobProgress(total=1),
+                recover_before_write=False,
             )
         )
 

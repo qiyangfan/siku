@@ -161,6 +161,11 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
    desktop-shell），`openspec validate --specs --strict` 10 passed；全量 pytest
    986 + e2e 2、ui vitest 143 + build、cargo test 13、pre-commit 全绿。证据见
    归档 `review.md`。
+6. ~~fix-library-job-recovery-policy~~ ✅（2026-12-28，归档
+   `2026-12-28-fix-library-job-recovery-policy`，skip_specs）：将写前恢复策略放入
+   `JobSpec`，默认保持开启，清理和移除任务显式关闭；共享任务启动流程不再按任务
+   名称判断。保留两类任务原有收尾与重试行为；全量 pytest 988 passed、2 deselected，
+   全量 pre-commit 通过。证据见归档 `review.md`。
 
 ### 2026-12-18 勾稽（质量门禁收口）
 
