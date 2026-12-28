@@ -157,6 +157,25 @@ def _register_library_views(
         )
 
 
+def _resolve_source_dir(raw_path: str, vault: Path) -> str | JSONResponse:
+    """校验来源目录路径：可解析、存在且为目录、不与 vault 重叠。"""
+    try:
+        resolved = str(Path(raw_path).expanduser().resolve())
+    except OSError as exc:
+        logger.debug("API source registration failed: detail=%s", exc)
+        return error_response(422, "invalid_request", "无法解析目录路径，请检查后重试。")
+    if not Path(resolved).is_dir():
+        return error_response(422, "invalid_request", "来源目录不存在或不是目录，请检查后重试。")
+    # 来源目录不得与 vault 重叠，否则扫描会把 vault 内文件（含检疫副本）重新摄取。
+    if paths_overlap(resolved, str(vault.resolve())):
+        return error_response(
+            422,
+            "invalid_request",
+            "来源目录不能与资料库 vault 目录重叠，请另选外部目录。",
+        )
+    return resolved
+
+
 def _register_library_source_create(
     application: FastAPI,
     *,
@@ -169,23 +188,9 @@ def _register_library_source_create(
         request: LibrarySourceCreateRequest,
     ) -> LibrarySourceInfo | JSONResponse:
         """注册来源目录：校验存在且为目录，同一真实路径不重复登记。"""
-        try:
-            resolved = str(Path(request.path).expanduser().resolve())
-        except OSError as exc:
-            logger.debug("API source registration failed: detail=%s", exc)
-            return error_response(422, "invalid_request", "无法解析目录路径，请检查后重试。")
-        if not Path(resolved).is_dir():
-            return error_response(
-                422, "invalid_request", "来源目录不存在或不是目录，请检查后重试。"
-            )
-        # 来源目录不得与 vault 重叠，否则扫描会把 vault 内文件（含检疫副本）重新摄取。
-        vault_resolved = str(vault.resolve())
-        if paths_overlap(resolved, vault_resolved):
-            return error_response(
-                422,
-                "invalid_request",
-                "来源目录不能与资料库 vault 目录重叠，请另选外部目录。",
-            )
+        resolved = _resolve_source_dir(request.path, vault)
+        if isinstance(resolved, JSONResponse):
+            return resolved
         try:
             with library_write_guard_for(
                 target_vault=vault,

@@ -122,6 +122,8 @@ class _JobResult:
     error: str | None = None
     # 收尾阶段生成的通知（图谱刷新结果或失败原因）
     notice: str | None = None
+    # 任务终态先暂存在结果中，所有写锁释放后才写入对外可见的 state
+    terminal_state: JobState | None = None
 
 
 @dataclass
@@ -133,7 +135,6 @@ class _Job:
     progress: _JobProgress = field(default_factory=_JobProgress)
     items: list[_JobItem] = field(default_factory=list)
     result: _JobResult = field(default_factory=_JobResult)
-    pending_terminal_state: JobState | None = None
 
 
 @dataclass(frozen=True)
@@ -257,10 +258,10 @@ class LibraryJobManager:
             finally:
                 self._release_write_lock()
                 with self._lock:
-                    if job.pending_terminal_state is None:
-                        job.pending_terminal_state = "failed"
+                    if job.result.terminal_state is None:
+                        job.result.terminal_state = "failed"
                         job.result.error = "library job ended without a terminal result"
-                    job.state = job.pending_terminal_state
+                    job.state = job.result.terminal_state
                     job.progress.current = None
 
         threading.Thread(target=_wrapped, daemon=True, name="siku-library-job").start()
@@ -369,7 +370,7 @@ class LibraryJobManager:
     def _fail_job(self, job: _Job, message: str) -> None:
         """暂存失败结果；对外终态在任务释放写锁后发布。"""
         with self._lock:
-            job.pending_terminal_state = "failed"
+            job.result.terminal_state = "failed"
             job.result.error = message
 
     def _raise_if_busy(self) -> None:
@@ -466,7 +467,7 @@ class LibraryJobManager:
     def _set_terminal_state(self, job: _Job, *, cancelled: bool) -> None:
         """终态写入的统一出口：cancelled 与 succeeded 二选一。"""
         with self._lock:
-            job.pending_terminal_state = "cancelled" if cancelled else "succeeded"
+            job.result.terminal_state = "cancelled" if cancelled else "succeeded"
 
     def _finish_after_body(self, job: _Job, *, rebuild: bool = False) -> None:
         """任务体之后的统一骨架：取消门 → 索引收尾 → 终态。
@@ -640,11 +641,11 @@ class LibraryJobManager:
             return
         with self._lock:
             if completed:
-                job.pending_terminal_state = "succeeded"
+                job.result.terminal_state = "succeeded"
             elif self._cancel.is_set():
-                job.pending_terminal_state = "cancelled"
+                job.result.terminal_state = "cancelled"
             else:
-                job.pending_terminal_state = "failed"
+                job.result.terminal_state = "failed"
                 job.result.error = (
                     "移除未完成：受管文件、索引或图谱/Wiki 收尾存在失败；可按同一来源重试。"
                 )
