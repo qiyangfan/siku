@@ -3,8 +3,15 @@
 
 [advisories]
 # 只对工作区直接依赖的“停止维护”公告阻断；tauri/zbus 链上的传递公告
-# 由上游统一升级处理（漏洞公告仍全量阻断）。
+# 由上游统一升级处理（漏洞公告仍全量阻断，下方唯一例外见注释）。
 unmaintained = "workspace"
+# RUSTSEC-2026-0724（zbus <6.9.0，Linux D-Bus 消息 DoS，medium 5.5）：
+# 唯一 ignore 例外——修复版 zbus 6.9.0 与上游 tauri-plugin-single-instance
+# 2.5.5 的 `zbus = "5.9"` 声明 semver 不兼容，物理上无法升级（上游 stable
+# 尚未放开 zbus 6；3.0 仍在 alpha）。实际风险低：仅本地单用户的
+# single-instance 检测面。解除条件：上游 stable 放开 zbus ≥6.9 后立即
+# `cargo update` 并删除本条 ignore（2026-12-28 加入，勿新增其他例外）。
+ignore = ["RUSTSEC-2026-0724"]
 
 [bans]
 # tauri 依赖链上游存在无法消除的重复版本，阻断会长期误伤；显式保留为告警。
