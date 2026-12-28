@@ -214,6 +214,7 @@ Phase 5 = 发布阶段二（Tauri 无签名），Phase 6 = 发布阶段三（签
 | Node 26 进入 LTS（2026-10-28 已过） | 例行维护顺手把 CI/setup-node 从 24 切 26，不单独开窗 | 归档 `2026-10-18-upgrade-dependencies-2026-10` |
 | lancedb #4516（并列分顺序不稳定）与 #4364（自定义分词器）关闭，且 golden set A/B 对比不降 | 另开 LanceDB 原生 FTS 迁移件（证据与对比矩阵见该归档 design.md） | 归档 `2026-10-18-upgrade-dependencies-2026-10` |
 | docling-core 放开 `typer<0.27` 上界 | typer 随下一轮依赖升级带入 0.27（当前 0.26.8 可用，无急迫性） | 归档 `2026-10-18-upgrade-dependencies-2026-10` |
+| Tauri v2 single-instance 插件发布使用 zbus ≥6.9.0 的稳定版 | 升级并复核 zbus_names/zvariant/zvariant_derive 三条 unmaintained 告警，再移除已不需要的 RUSTSEC-2026-0724 ignore；不采用未审查 PR 或 Tauri 3 alpha | ADR-0002 / upstream #3716、#3759 |
 | 多跳评测已证 join 通道显著补盲（桥接 8/8 vs 混合 1/8） | 评估 `/api/ask` opt-in 集成与 WebUI 呈现（届时过 golden set 门禁，另开 change；是否立案先对齐排序） | 归档 `2026-11-09-add-entity-join-retrieval` / ADR-0015 |
 | 种子召回或排序成为多跳瓶颈 | 引入 LLM query 实体抽取 / LLM 证据链重排（SAG 消融旁证见 ADR-0015） | 归档 `2026-11-09-add-entity-join-retrieval` / ADR-0015 |
 | 接入第 4 个 LLM 协议 | 收敛 `graph.providers` 的 protocol→adapter 注册表（现三分支顺序匹配 + 名单单点，分支清晰暂不抽象；第四轮审查 P10 裁决） | 归档 `2026-12-27-refactor-structural-round4` |
